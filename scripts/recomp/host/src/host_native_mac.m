@@ -10,14 +10,14 @@ extern void isaac_gl_invalidate_viewport(void);
 @interface IsaacViewDelegate : NSObject
 - (void)toggleFullscreen:(id)sender;
 - (void)toggleCoverTopBar:(id)sender;
-- (void)toggleFillScreen:(id)sender;
+- (void)selectAspectMode:(id)sender;
 - (void)toggleMetalHud:(id)sender;
 @end
 
 static SDL_Window *g_sdl_win;
 static int g_fullscreen;
 static int g_cover_top_bar = 1; /* cover notch / top bar area by default */
-static int g_fill_screen;       /* 0 = 16:9 aspect-fit, 1 = stretch to screen */
+static int g_aspect_mode;       /* 0 = 16:9 fit, 1 = unstretched crop-to-fill, 2 = stretch */
 static int g_metal_hud = 1;     /* enable Apple Metal Performance HUD by default */
 static int g_saved_frame_valid;
 static NSRect g_saved_frame;
@@ -25,7 +25,9 @@ static char g_prefs_path[1024];
 
 static NSMenuItem *g_mi_fullscreen;
 static NSMenuItem *g_mi_top_bar;
-static NSMenuItem *g_mi_fill;
+static NSMenuItem *g_mi_fit;
+static NSMenuItem *g_mi_crop;
+static NSMenuItem *g_mi_stretch;
 static NSMenuItem *g_mi_metal_hud;
 static IsaacViewDelegate *g_delegate;
 
@@ -33,8 +35,8 @@ static void prefs_save(void) {
     if (!g_prefs_path[0]) return;
     FILE *f = fopen(g_prefs_path, "w");
     if (!f) return;
-    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\nfill_screen=%d\nmetal_hud=%d\n",
-            g_fullscreen, g_cover_top_bar, g_fill_screen, g_metal_hud);
+    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\naspect_mode=%d\nmetal_hud=%d\n",
+            g_fullscreen, g_cover_top_bar, g_aspect_mode, g_metal_hud);
     fclose(f);
 }
 
@@ -47,7 +49,7 @@ static void prefs_load(void) {
         int v = 0;
         if (sscanf(line, "fullscreen=%d", &v) == 1) g_fullscreen = (v != 0);
         else if (sscanf(line, "cover_top_bar=%d", &v) == 1) g_cover_top_bar = (v != 0);
-        else if (sscanf(line, "fill_screen=%d", &v) == 1) g_fill_screen = (v != 0);
+        else if (sscanf(line, "aspect_mode=%d", &v) == 1) g_aspect_mode = (v >= 0 && v <= 2) ? v : 0;
         else if (sscanf(line, "metal_hud=%d", &v) == 1) g_metal_hud = (v != 0);
     }
     fclose(f);
@@ -56,7 +58,9 @@ static void prefs_load(void) {
 static void sync_menu_states(void) {
     if (g_mi_fullscreen) [g_mi_fullscreen setState:g_fullscreen ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_top_bar)    [g_mi_top_bar setState:g_cover_top_bar ? NSControlStateValueOn : NSControlStateValueOff];
-    if (g_mi_fill)       [g_mi_fill setState:g_fill_screen ? NSControlStateValueOn : NSControlStateValueOff];
+    if (g_mi_fit)        [g_mi_fit setState:(g_aspect_mode == 0) ? NSControlStateValueOn : NSControlStateValueOff];
+    if (g_mi_crop)       [g_mi_crop setState:(g_aspect_mode == 1) ? NSControlStateValueOn : NSControlStateValueOff];
+    if (g_mi_stretch)    [g_mi_stretch setState:(g_aspect_mode == 2) ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_metal_hud)  [g_mi_metal_hud setState:g_metal_hud ? NSControlStateValueOn : NSControlStateValueOff];
 }
 
@@ -133,9 +137,9 @@ static void apply_fullscreen_state(void) {
     if (g_fullscreen) apply_fullscreen_state();
     else { sync_menu_states(); prefs_save(); }
 }
-- (void)toggleFillScreen:(id)sender {
-    (void)sender;
-    g_fill_screen = !g_fill_screen;
+- (void)selectAspectMode:(id)sender {
+    NSInteger mode = [sender isKindOfClass:[NSMenuItem class]] ? [(NSMenuItem *)sender tag] : ((g_aspect_mode + 1) % 3);
+    g_aspect_mode = (mode >= 0 && mode <= 2) ? (int)mode : 0;
     isaac_gl_invalidate_viewport();
     sync_menu_states();
     prefs_save();
@@ -147,6 +151,16 @@ static void apply_fullscreen_state(void) {
     prefs_save();
 }
 @end
+
+static NSMenuItem *add_aspect_item(NSMenu *menu, NSString *title, NSInteger tag) {
+    NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:title
+                                                action:@selector(selectAspectMode:)
+                                         keyEquivalent:@""];
+    [mi setTag:tag];
+    [mi setTarget:g_delegate];
+    [menu addItem:mi];
+    return mi;
+}
 
 static void setup_view_menu(void) {
     NSMenu *mainMenu = [NSApp mainMenu];
@@ -169,11 +183,11 @@ static void setup_view_menu(void) {
     [g_mi_top_bar setTarget:g_delegate];
     [viewMenu addItem:g_mi_top_bar];
 
-    g_mi_fill = [[NSMenuItem alloc] initWithTitle:@"Fill Screen (Stretch Past 16:9) (Cmd+Opt+F)"
-                                           action:@selector(toggleFillScreen:)
-                                    keyEquivalent:@""];
-    [g_mi_fill setTarget:g_delegate];
-    [viewMenu addItem:g_mi_fill];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+
+    g_mi_fit     = add_aspect_item(viewMenu, @"Aspect Fit: 16:9 (Unstretched, Full HUD)", 0);
+    g_mi_crop    = add_aspect_item(viewMenu, @"Aspect Fill: Crop to Screen (Unstretched)", 1);
+    g_mi_stretch = add_aspect_item(viewMenu, @"Stretch to Screen (Cmd+Opt+F Cycles)", 2);
 
     [viewMenu addItem:[NSMenuItem separatorItem]];
 
@@ -228,11 +242,11 @@ void isaac_mac_toggle_cover_top_bar(void) {
 }
 
 void isaac_mac_toggle_fill_screen(void) {
-    [g_delegate toggleFillScreen:nil];
+    [g_delegate selectAspectMode:nil];
 }
 
 int isaac_mac_is_fullscreen(void) { return g_fullscreen; }
-int isaac_mac_fill_screen(void)   { return g_fill_screen; }
+int isaac_mac_fill_screen(void)   { return g_aspect_mode; }
 
 void isaac_mac_shutdown(void) {
     [NSApp setPresentationOptions:NSApplicationPresentationDefault];

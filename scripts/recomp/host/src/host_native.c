@@ -431,12 +431,16 @@ void isaac_native_scale_viewport(int32_t *x, int32_t *y, uint32_t *w, uint32_t *
     if (g_last_surf_w <= 0 || g_last_surf_h <= 0 || !*w || !*h) return;
     if (*x == 0 && *y == 0) {
         int32_t sw = g_last_surf_w, sh = g_last_surf_h;
-        if (isaac_mac_fill_screen()) {
+        int mode = isaac_mac_fill_screen(); /* 0=fit 16:9, 1=crop unstretched, 2=stretch */
+        if (mode == 2) {
             *x = 0; *y = 0; *w = (uint32_t)sw; *h = (uint32_t)sh;
             return;
         }
         uint32_t gw = *w, gh = *h;
-        if ((uint64_t)sw * gh >= (uint64_t)sh * gw) {
+        int scale_to_height = (mode == 0)
+            ? ((uint64_t)sw * gh >= (uint64_t)sh * gw)
+            : ((uint64_t)sw * gh <= (uint64_t)sh * gw);
+        if (scale_to_height) {
             int32_t dw = (int32_t)(((uint64_t)sh * gw + gh / 2u) / gh);
             *x = (sw - dw) / 2;
             *y = 0;
