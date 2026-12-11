@@ -84,20 +84,29 @@ static void apply_fullscreen_state(void) {
             if (spaces_active) SDL_SetWindowFullscreen(g_sdl_win, false);
             NSScreen *scr = nsw.screen ?: [NSScreen mainScreen];
             NSRect sf = scr.frame;
+            SDL_SetWindowResizable(g_sdl_win, false);
             SDL_SetWindowBordered(g_sdl_win, false);
+            [nsw setStyleMask:NSWindowStyleMaskBorderless];
+            [nsw setHasShadow:NO];
+            [nsw setOpaque:YES];
+            [nsw setBackgroundColor:[NSColor blackColor]];
             [NSApp setPresentationOptions:NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock];
             [nsw setFrame:sf display:YES];
             SDL_SyncWindow(g_sdl_win);
         } else {
             [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+            [nsw setHasShadow:YES];
             SDL_SetWindowBordered(g_sdl_win, true);
+            SDL_SetWindowResizable(g_sdl_win, true);
             SDL_SetWindowFullscreen(g_sdl_win, true);
             SDL_SyncWindow(g_sdl_win);
         }
     } else {
         if (spaces_active) SDL_SetWindowFullscreen(g_sdl_win, false);
         [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        [nsw setHasShadow:YES];
         SDL_SetWindowBordered(g_sdl_win, true);
+        SDL_SetWindowResizable(g_sdl_win, true);
         if (g_saved_frame_valid) {
             [nsw setFrame:g_saved_frame display:YES];
         } else {
