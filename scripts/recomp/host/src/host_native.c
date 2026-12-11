@@ -56,6 +56,8 @@ extern void isaac_mac_toggle_fullscreen(void);
 extern void isaac_mac_toggle_cover_top_bar(void);
 extern void isaac_mac_toggle_fill_screen(void);
 extern int  isaac_mac_fill_screen(void);
+extern void isaac_mac_set_cursor_visible(int visible);
+extern void isaac_mac_sync_cursor(void);
 extern void isaac_mac_poll(void);
 extern void isaac_mac_shutdown(void);
 
@@ -432,9 +434,21 @@ static int g_cursor_visible = 1;
 
 void isaac_native_set_cursor_visible(int visible) {
     g_cursor_visible = visible ? 1 : 0;
+    isaac_mac_set_cursor_visible(g_cursor_visible);
     if (!g_sdl_inited) return;
     if (g_cursor_visible) SDL_ShowCursor();
     else SDL_HideCursor();
+}
+
+float isaac_native_crop_hud_offset(void) {
+    if (g_last_surf_w <= 0 || g_last_surf_h <= 0) return 1.0f;
+    double dw = (double)g_last_surf_h * (16.0 / 9.0);
+    if (dw <= (double)g_last_surf_w) return 1.0f;
+    double crop_px = 240.0 * (1.0 - (double)g_last_surf_w / dw);
+    double want = (crop_px > 8.0) ? (1.0 + (crop_px - 8.0) / 24.0) : 1.0;
+    if (want < 1.0) want = 1.0;
+    if (want > 2.02) want = 2.02;
+    return (float)want;
 }
 
 void isaac_native_scale_viewport(int32_t *x, int32_t *y, uint32_t *w, uint32_t *h) {
@@ -540,6 +554,7 @@ int isaac_native_gl_ready(void) {
     }
     eglSwapInterval(g_egl_dpy, 1);
     isaac_mac_init(g_sdl_win, g_app_support_dir);
+    isaac_mac_set_cursor_visible(g_cursor_visible);
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_WIDTH, &g_last_surf_w);
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_HEIGHT, &g_last_surf_h);
     isaac_log("[isaac][gl] ANGLE Metal GLES3 (%dx%d): %s / %s",
@@ -909,6 +924,12 @@ void isaac_native_poll_events(void) {
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             sync_drawable_size();
+            break;
+        case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            isaac_mac_sync_cursor();
             break;
         case SDL_EVENT_MOUSE_MOTION: {
             extern void isaac_win_client_size(uint32_t *w, uint32_t *h);

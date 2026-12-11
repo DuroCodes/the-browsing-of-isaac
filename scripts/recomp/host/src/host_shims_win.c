@@ -1418,7 +1418,14 @@ void isaac_win_client_size(uint32_t *w, uint32_t *h) {
     if (w) *w = cw;
     if (h) *h = ch;
 }
-void isaac_win_sync_hud_offset(int crop_active) {
+int isaac_win_is_in_game(void) {
+    if (!isaac_is_guest_va(0x00c71678u)) return 0;
+    uint32_t game = isaac_r32(0x00c71678u);
+    if (!game || !isaac_is_guest_va(game + 0x18304u)) return 0;
+    uint32_t room = isaac_r32(game + 0x18300u);
+    return room && isaac_is_guest_va(room + 0x10u);
+}
+void isaac_win_sync_hud_offset(int crop_active, float want_val) {
     static int hud_boosted = 0;
     static float hud_saved = 1.0f;
     static int hud_saved_ok = 0;
@@ -1429,24 +1436,29 @@ void isaac_win_sync_hud_offset(int crop_active) {
     uint32_t bits = isaac_r32(va);
     float cur = 0.0f;
     memcpy(&cur, &bits, 4);
+    if (!hud_saved_ok && cur >= -0.05f && cur <= 1.05f) {
+        hud_saved = cur;
+        hud_saved_ok = 1;
+    }
     if (crop_active) {
-        if (!hud_saved_ok && cur >= -0.05f && cur <= 1.05f) {
-            hud_saved = cur;
+        if (!hud_saved_ok) {
+            hud_saved = 1.0f;
             hud_saved_ok = 1;
         }
-        if (cur < 2.0f) {
-            float want = 2.15f;
+        float want = (want_val > 1.0f) ? want_val : 1.0f;
+        float diff = cur - want;
+        if (diff < 0.0f) diff = -diff;
+        if (diff > 0.01f) {
             uint32_t wbits = 0;
             memcpy(&wbits, &want, 4);
             isaac_w32(va, wbits);
         }
         hud_boosted = 1;
-    } else if (hud_boosted) {
-        if (hud_saved_ok) {
-            uint32_t sbits = 0;
-            memcpy(&sbits, &hud_saved, 4);
-            isaac_w32(va, sbits);
-        }
+    } else if (hud_boosted || cur > 1.05f) {
+        float restore = hud_saved_ok ? hud_saved : 1.0f;
+        uint32_t sbits = 0;
+        memcpy(&sbits, &restore, 4);
+        isaac_w32(va, sbits);
         hud_boosted = 0;
     }
 }
