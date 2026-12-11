@@ -286,6 +286,7 @@ def main() -> int:
     inc_lift = ["-I", str(HERE), "-I", str(lift_dir), "-I", str(HOST / "include")]
 
     host_srcs = [p for p in sorted(HOST.glob("src/*.c")) if p.name != "host_audio_web.c"]
+    host_srcs += sorted(HOST.glob("src/*.m"))
     host_srcs += sorted(HOST.glob("generated/*.c"))
     extra_srcs = [HERE / "recomp_rt.c", lift_dir / "stubs.c", lift_dir / "dispatch_tbl.c"]
 
@@ -293,7 +294,12 @@ def main() -> int:
     host_objs = []
     for src in host_srcs + extra_srcs:
         obj = obj_dir / (src.stem + ".o")
-        flags = (LIFT_CFLAGS + inc_lift) if src in extra_srcs else (HOST_CFLAGS + inc_host)
+        if src.suffix == ".m":
+            flags = ["-fobjc-arc", *HOST_CFLAGS, *inc_host]
+        elif src in extra_srcs:
+            flags = LIFT_CFLAGS + inc_lift
+        else:
+            flags = HOST_CFLAGS + inc_host
         info = compile_one(cc, src, obj, flags)
         if info["rc"] != 0:
             print(f"FAIL {src.name}\n{info['tail']}")
@@ -344,6 +350,7 @@ def main() -> int:
         str(LUA_LIB),
         f"-L{SDL3_LIB}", "-lSDL3",
         f"-L{ANGLE_LIB}", "-lEGL", "-lGLESv2",
+        "-framework", "Cocoa",
         "-lm", "-lpthread",
         "-o", str(bin_path),
     ]

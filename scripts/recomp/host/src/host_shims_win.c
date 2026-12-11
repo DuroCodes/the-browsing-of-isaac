@@ -310,11 +310,16 @@ void imp_user32__GetClientRect(CpuState *restrict cpu) {
     uint32_t h = isaac_arg(cpu, 0), r = isaac_arg(cpu, 1);
     int i = win_find_hwnd(h);
     if (i < 0) { cpu->EAX = 0; return; }
+    uint32_t cw = g_win[i].w, ch = g_win[i].h;
+    if ((g_win[i].style & 0x00CF0000u) && cw > 16u && ch > 38u) {
+        cw -= 16u;
+        ch -= 38u;
+    }
     if (isaac_is_guest_va(r)) {
         isaac_w32(r + 0, 0);
         isaac_w32(r + 4, 0);
-        isaac_w32(r + 8,  g_win[i].w);
-        isaac_w32(r + 12, g_win[i].h);
+        isaac_w32(r + 8,  cw);
+        isaac_w32(r + 12, ch);
     }
     cpu->EAX = 1;
 }
@@ -384,13 +389,33 @@ void imp_user32__SetWindowLongA(CpuState *restrict cpu) {
     (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1); (void)isaac_arg(cpu, 2);
     cpu->EAX = 0;
 }
+static uint32_t main_hwnd(void);
 void imp_user32__GetWindowLongW(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1);
-    cpu->EAX = 0;
+    uint32_t hwnd = isaac_arg(cpu, 0);
+    int32_t idx = (int32_t)isaac_arg(cpu, 1);
+    int i = win_find_hwnd(hwnd);
+    if (i >= 0 && idx == -16) cpu->EAX = g_win[i].style;
+    else if (i >= 0 && idx == -20) cpu->EAX = g_win[i].ex_style;
+    else cpu->EAX = 0;
 }
 void imp_user32__SetWindowLongW(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1); (void)isaac_arg(cpu, 2);
-    cpu->EAX = 0;
+    uint32_t hwnd = isaac_arg(cpu, 0);
+    int32_t idx = (int32_t)isaac_arg(cpu, 1);
+    uint32_t val = isaac_arg(cpu, 2);
+    int i = win_find_hwnd(hwnd);
+    uint32_t prev = 0;
+    if (i >= 0 && idx == -16) { prev = g_win[i].style; g_win[i].style = val; }
+    else if (i >= 0 && idx == -20) { prev = g_win[i].ex_style; g_win[i].ex_style = val; }
+#ifdef ISAAC_NATIVE
+    if (idx == -16 /* GWL_STYLE */ && hwnd == main_hwnd()) {
+        extern void isaac_native_set_fullscreen(int on);
+        if (val & 0x80000000u) isaac_native_set_fullscreen(1);
+        else if ((prev & 0x80000000u) && (val & 0x00CF0000u)) isaac_native_set_fullscreen(0);
+    }
+#else
+    (void)prev; (void)val;
+#endif
+    cpu->EAX = prev;
 }
 void imp_user32__AdjustWindowRectEx(CpuState *restrict cpu) {
     uint32_t r = isaac_arg(cpu, 0), style = isaac_arg(cpu, 1);
@@ -531,8 +556,19 @@ void imp_user32__EnumDisplaySettingsExW(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 void imp_user32__ChangeDisplaySettingsExW(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1);
-    (void)isaac_arg(cpu, 2); (void)isaac_arg(cpu, 3); (void)isaac_arg(cpu, 4);
+    (void)isaac_arg(cpu, 0);
+    uint32_t dm = isaac_arg(cpu, 1);
+    (void)isaac_arg(cpu, 2);
+    uint32_t flags = isaac_arg(cpu, 3);
+    (void)isaac_arg(cpu, 4);
+#ifdef ISAAC_NATIVE
+    if (flags == 4u /* CDS_FULLSCREEN */) {
+        extern void isaac_native_set_fullscreen(int on);
+        isaac_native_set_fullscreen(dm != 0u);
+    }
+#else
+    (void)dm; (void)flags;
+#endif
     cpu->EAX = 0;                       /* DISP_CHANGE_SUCCESSFUL */
 }
 void imp_user32__SetLayeredWindowAttributes(CpuState *restrict cpu) {

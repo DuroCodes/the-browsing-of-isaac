@@ -46,8 +46,16 @@
 extern void isaac_input_key(uint32_t vk, uint32_t scancode, int extended, int down);
 extern void isaac_input_mouse_move(int32_t x, int32_t y);
 extern void isaac_input_mouse_button(int button, int down);
-extern void isaac_input_resize(uint32_t w, uint32_t h);
 extern void isaac_time_set_mode(int mode);
+
+/* Helpers from host_native_mac.m */
+extern void isaac_mac_init(SDL_Window *win, const char *prefs_dir);
+extern void isaac_mac_set_fullscreen(int on);
+extern void isaac_mac_toggle_fullscreen(void);
+extern void isaac_mac_toggle_cover_top_bar(void);
+extern void isaac_mac_toggle_fill_screen(void);
+extern int  isaac_mac_fill_screen(void);
+extern void isaac_mac_shutdown(void);
 
 typedef int (*isaac_fs_lazy_reader)(const char *src, uint8_t *dst, uint32_t len);
 typedef int (*isaac_fs_lazy_preader)(const char *src, uint8_t *dst, uint32_t off, uint32_t len);
@@ -401,9 +409,8 @@ static void sync_drawable_size(void) {
     EGLint ew = 0, eh = 0;
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_WIDTH, &ew);
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_HEIGHT, &eh);
-    int pw = 0, ph = 0, lw = 0, lh = 0;
+    int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(g_sdl_win, &pw, &ph);
-    SDL_GetWindowSize(g_sdl_win, &lw, &lh);
     int w = (ew > 0) ? (int)ew : pw;
     int h = (eh > 0) ? (int)eh : ph;
     if (w > 0 && h > 0 && (w != g_last_surf_w || h != g_last_surf_h)) {
@@ -411,15 +418,22 @@ static void sync_drawable_size(void) {
         g_last_surf_w = w;
         g_last_surf_h = h;
         isaac_gl_invalidate_viewport();
-        if (lw > 0 && lh > 0) isaac_input_resize((uint32_t)lw, (uint32_t)lh);
-        isaac_log("[isaac][ui] drawable resized to %dx%d (window %dx%d)", w, h, lw, lh);
+        isaac_log("[isaac][ui] drawable resized to %dx%d", w, h);
     }
+}
+
+void isaac_native_set_fullscreen(int on) {
+    if (g_sdl_win) isaac_mac_set_fullscreen(on);
 }
 
 void isaac_native_scale_viewport(int32_t *x, int32_t *y, uint32_t *w, uint32_t *h) {
     if (g_last_surf_w <= 0 || g_last_surf_h <= 0 || !*w || !*h) return;
     if (*x == 0 && *y == 0) {
         int32_t sw = g_last_surf_w, sh = g_last_surf_h;
+        if (isaac_mac_fill_screen()) {
+            *x = 0; *y = 0; *w = (uint32_t)sw; *h = (uint32_t)sh;
+            return;
+        }
         uint32_t gw = *w, gh = *h;
         if ((uint64_t)sw * gh >= (uint64_t)sh * gw) {
             int32_t dw = (int32_t)(((uint64_t)sh * gw + gh / 2u) / gh);
@@ -509,14 +523,9 @@ int isaac_native_gl_ready(void) {
         return 0;
     }
     eglSwapInterval(g_egl_dpy, 1);
+    isaac_mac_init(g_sdl_win, g_app_support_dir);
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_WIDTH, &g_last_surf_w);
     eglQuerySurface(g_egl_dpy, g_egl_surf, EGL_HEIGHT, &g_last_surf_h);
-    {
-        int lw = 0, lh = 0;
-        SDL_GetWindowSize(g_sdl_win, &lw, &lh);
-        if (lw > 0 && lh > 0 && (lw != 960 || lh != 540))
-            isaac_input_resize((uint32_t)lw, (uint32_t)lh);
-    }
     isaac_log("[isaac][gl] ANGLE Metal GLES3 (%dx%d): %s / %s",
               g_last_surf_w, g_last_surf_h,
               (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
@@ -868,6 +877,14 @@ void isaac_native_poll_events(void) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP: {
             if (ev.key.repeat) break;
+            if (ev.key.mod & SDL_KMOD_GUI) {
+                if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F) {
+                    if (ev.key.mod & SDL_KMOD_SHIFT) isaac_mac_toggle_cover_top_bar();
+                    else if (ev.key.mod & SDL_KMOD_ALT) isaac_mac_toggle_fill_screen();
+                    else isaac_mac_toggle_fullscreen();
+                }
+                break;
+            }
             uint32_t vk = 0, hw = 0; int ext = 0;
             map_sdl_scancode(ev.key.scancode, &vk, &hw, &ext);
             if (vk) isaac_input_key(vk, hw, ext, ev.type == SDL_EVENT_KEY_DOWN);
@@ -877,9 +894,27 @@ void isaac_native_poll_events(void) {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             sync_drawable_size();
             break;
-        case SDL_EVENT_MOUSE_MOTION:
-            isaac_input_mouse_move((int32_t)ev.motion.x, (int32_t)ev.motion.y);
+        case SDL_EVENT_MOUSE_MOTION: {
+            int lw = 0, lh = 0;
+            SDL_GetWindowSize(g_sdl_win, &lw, &lh);
+            int32_t mx = (int32_t)ev.motion.x, my = (int32_t)ev.motion.y;
+            if (lw > 0 && lh > 0) {
+                int32_t vx = 0, vy = 0; uint32_t vw = 960u, vh = 540u;
+                isaac_native_scale_viewport(&vx, &vy, &vw, &vh);
+                if (g_last_surf_w > 0 && g_last_surf_h > 0 && vw > 0 && vh > 0) {
+                    double sx = (double)lw / (double)g_last_surf_w;
+                    double sy = (double)lh / (double)g_last_surf_h;
+                    double lx = (double)vx * sx;
+                    double lw_vp = (double)vw * sx;
+                    double ly_top = (double)(g_last_surf_h - (vy + (int32_t)vh)) * sy;
+                    double lh_vp = (double)vh * sy;
+                    mx = (int32_t)(((double)ev.motion.x - lx) * 960.0 / lw_vp);
+                    my = (int32_t)(((double)ev.motion.y - ly_top) * 540.0 / lh_vp);
+                }
+            }
+            isaac_input_mouse_move(mx, my);
             break;
+        }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT) {
@@ -978,6 +1013,7 @@ int main(int argc, char **argv) {
         eglTerminate(g_egl_dpy);
     }
     if (g_metal_view) SDL_Metal_DestroyView(g_metal_view);
+    isaac_mac_shutdown();
     if (g_sdl_win) SDL_DestroyWindow(g_sdl_win);
     if (g_sdl_inited) SDL_Quit();
     return rc;
