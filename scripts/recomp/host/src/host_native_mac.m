@@ -9,6 +9,7 @@ extern void isaac_gl_invalidate_viewport(void);
 extern void isaac_discord_init(void);
 extern void isaac_discord_poll(int enabled);
 extern void isaac_discord_shutdown(void);
+extern void isaac_win_sync_hud_offset(int crop_active);
 
 @interface IsaacViewDelegate : NSObject
 - (void)toggleFullscreen:(id)sender;
@@ -167,6 +168,7 @@ static void apply_fullscreen_state(void) {
     NSInteger mode = [sender isKindOfClass:[NSMenuItem class]] ? [(NSMenuItem *)sender tag] : ((g_aspect_mode + 1) % 3);
     g_aspect_mode = (mode >= 0 && mode <= 2) ? (int)mode : 0;
     isaac_gl_invalidate_viewport();
+    isaac_win_sync_hud_offset(g_aspect_mode == 1);
     sync_menu_states();
     prefs_save();
 }
@@ -310,9 +312,11 @@ int isaac_mac_fill_screen(void)   { return g_aspect_mode; }
 
 void isaac_mac_poll(void) {
     isaac_discord_poll(g_discord_rpc);
+    isaac_win_sync_hud_offset(g_aspect_mode == 1);
 }
 
 void isaac_mac_shutdown(void) {
+    isaac_win_sync_hud_offset(0);
     isaac_discord_shutdown();
     if (g_fn_f_monitor) {
         [NSEvent removeMonitor:g_fn_f_monitor];

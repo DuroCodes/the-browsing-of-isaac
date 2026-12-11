@@ -357,6 +357,8 @@ void imp_user32__MoveWindow(CpuState *restrict cpu) {
         g_win[i].y = isaac_arg(cpu, 2);
         g_win[i].w = isaac_arg(cpu, 3);
         g_win[i].h = isaac_arg(cpu, 4);
+        if (getenv("ISAAC_LOG_VP"))
+            isaac_log("[isaac][ui] MoveWindow hwnd=0x%08x -> %ux%u", h, g_win[i].w, g_win[i].h);
     }
     cpu->EAX = 1;
 }
@@ -378,7 +380,15 @@ void imp_user32__GetTitleBarInfo(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 void imp_user32__SetWindowPos(CpuState *restrict cpu) {
-    (void)cpu;
+    uint32_t h = isaac_arg(cpu, 0);
+    uint32_t cx = isaac_arg(cpu, 4), cy = isaac_arg(cpu, 5), flags = isaac_arg(cpu, 6);
+    int i = win_find_hwnd(h);
+    if (i >= 0 && !(flags & 1u /* SWP_NOSIZE */) && (int32_t)cx > 0 && (int32_t)cy > 0) {
+        g_win[i].w = cx;
+        g_win[i].h = cy;
+    }
+    if (getenv("ISAAC_LOG_VP"))
+        isaac_log("[isaac][ui] SetWindowPos hwnd=0x%08x %ux%u flags=0x%x", h, cx, cy, flags);
     cpu->EAX = 1;
 }
 void imp_user32__GetWindowLongA(CpuState *restrict cpu) {
@@ -1396,6 +1406,38 @@ void isaac_win_client_size(uint32_t *w, uint32_t *h) {
     }
     if (w) *w = cw;
     if (h) *h = ch;
+}
+void isaac_win_sync_hud_offset(int crop_active) {
+    static int hud_boosted = 0;
+    static float hud_saved = 1.0f;
+    static int hud_saved_ok = 0;
+    if (!isaac_is_guest_va(0x00c7169cu)) return;
+    uint32_t mgr = isaac_r32(0x00c7169cu);
+    if (!mgr || !isaac_is_guest_va(mgr + 0x2a388u)) return;
+    uint32_t va = mgr + 0x2a388u;
+    uint32_t bits = isaac_r32(va);
+    float cur = 0.0f;
+    memcpy(&cur, &bits, 4);
+    if (crop_active) {
+        if (!hud_saved_ok && cur >= -0.05f && cur <= 1.05f) {
+            hud_saved = cur;
+            hud_saved_ok = 1;
+        }
+        if (cur < 2.0f) {
+            float want = 2.15f;
+            uint32_t wbits = 0;
+            memcpy(&wbits, &want, 4);
+            isaac_w32(va, wbits);
+        }
+        hud_boosted = 1;
+    } else if (hud_boosted) {
+        if (hud_saved_ok) {
+            uint32_t sbits = 0;
+            memcpy(&sbits, &hud_saved, 4);
+            isaac_w32(va, sbits);
+        }
+        hud_boosted = 0;
+    }
 }
 static void msgq_push(uint32_t message, uint32_t wParam, uint32_t lParam) {
     if (g_msgq_count >= MSGQ_MAX) { ++g_input_dropped; return; }

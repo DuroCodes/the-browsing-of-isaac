@@ -919,6 +919,15 @@ void isaac_native_poll_events(void) {
                     double lh_vp = (double)vh * sy;
                     mx = (int32_t)(((double)ev.motion.x - lx) * (double)cw / lw_vp);
                     my = (int32_t)(((double)ev.motion.y - ly_top) * (double)ch / lh_vp);
+                    if (getenv("ISAAC_LOG_VP")) {
+                        static int mdbg = 0;
+                        if (mdbg < 10) {
+                            ++mdbg;
+                            isaac_log("[isaac][mouse] ev=(%.1f,%.1f) win=(%d,%d) surf=(%d,%d) vp=(%d,%d,%u,%u) cli=(%u,%u) -> (%d,%d)",
+                                      ev.motion.x, ev.motion.y, lw, lh, g_last_surf_w, g_last_surf_h,
+                                      vx, vy, vw, vh, cw, ch, mx, my);
+                        }
+                    }
                 }
             }
             isaac_input_mouse_move(mx, my);

@@ -93,7 +93,7 @@ static void rpc_send_handshake(void) {
 }
 
 static int try_connect_dir(const char *dir) {
-    if (!dir || !dir[0]) return -1;
+    if (!dir || !dir[0]) return 0;
     size_t dlen = strlen(dir);
     while (dlen > 1 && dir[dlen - 1] == '/') --dlen;
 
@@ -129,9 +129,13 @@ static int try_connect_dir(const char *dir) {
 }
 
 static void rpc_try_connect(void) {
+    char darwin_tmp[512];
+    darwin_tmp[0] = '\0';
+    confstr(_CS_DARWIN_USER_TEMP_DIR, darwin_tmp, sizeof darwin_tmp);
     const char *dirs[] = {
         getenv("XDG_RUNTIME_DIR"),
         getenv("TMPDIR"),
+        darwin_tmp[0] ? darwin_tmp : NULL,
         getenv("TMP"),
         getenv("TEMP"),
         "/tmp",
