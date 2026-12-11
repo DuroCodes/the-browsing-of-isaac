@@ -30,6 +30,19 @@ static NSMenuItem *g_mi_crop;
 static NSMenuItem *g_mi_stretch;
 static NSMenuItem *g_mi_metal_hud;
 static IsaacViewDelegate *g_delegate;
+static id g_fn_f_monitor;
+
+static void remove_system_fullscreen_menu_items(NSMenu *menu) {
+    if (!menu) return;
+    for (NSInteger i = [menu numberOfItems] - 1; i >= 0; --i) {
+        NSMenuItem *item = [menu itemAtIndex:i];
+        if ([item action] == @selector(toggleFullScreen:)) {
+            [menu removeItemAtIndex:i];
+        } else if ([item hasSubmenu]) {
+            remove_system_fullscreen_menu_items([item submenu]);
+        }
+    }
+}
 
 static void prefs_save(void) {
     if (!g_prefs_path[0]) return;
@@ -75,38 +88,42 @@ static void apply_fullscreen_state(void) {
     NSWindow *nsw = get_nswin();
     if (!nsw || !g_sdl_win) return;
 
-    SDL_WindowFlags flags = SDL_GetWindowFlags(g_sdl_win);
-    int spaces_active = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+    /* Never touch AppKit styleMask while a native Spaces fullscreen mask is active. */
+    if (([nsw styleMask] & NSWindowStyleMaskFullScreen) != 0) {
+        [nsw toggleFullScreen:nil];
+        return;
+    }
+
+    [nsw setCollectionBehavior:NSWindowCollectionBehaviorFullScreenNone];
 
     if (g_fullscreen) {
-        if (!g_saved_frame_valid && !spaces_active) {
+        if (!g_saved_frame_valid && ([nsw styleMask] & NSWindowStyleMaskTitled)) {
             g_saved_frame = nsw.frame;
             g_saved_frame_valid = 1;
         }
         SDL_SetWindowAspectRatio(g_sdl_win, 0.0f, 0.0f);
+        NSScreen *scr = nsw.screen ?: [NSScreen mainScreen];
+        NSRect sf = scr.frame;
+        NSRect targetFrame = sf;
+        NSApplicationPresentationOptions pres = NSApplicationPresentationAutoHideDock;
         if (g_cover_top_bar) {
-            if (spaces_active) SDL_SetWindowFullscreen(g_sdl_win, false);
-            NSScreen *scr = nsw.screen ?: [NSScreen mainScreen];
-            NSRect sf = scr.frame;
-            SDL_SetWindowResizable(g_sdl_win, false);
-            SDL_SetWindowBordered(g_sdl_win, false);
-            [nsw setStyleMask:NSWindowStyleMaskBorderless];
-            [nsw setHasShadow:NO];
-            [nsw setOpaque:YES];
-            [nsw setBackgroundColor:[NSColor blackColor]];
-            [NSApp setPresentationOptions:NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock];
-            [nsw setFrame:sf display:YES];
-            SDL_SyncWindow(g_sdl_win);
+            pres |= NSApplicationPresentationAutoHideMenuBar;
         } else {
-            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
-            [nsw setHasShadow:YES];
-            SDL_SetWindowBordered(g_sdl_win, true);
-            SDL_SetWindowResizable(g_sdl_win, true);
-            SDL_SetWindowFullscreen(g_sdl_win, true);
-            SDL_SyncWindow(g_sdl_win);
+            NSRect vf = scr.visibleFrame;
+            CGFloat top = NSMaxY(vf);
+            CGFloat h = top - NSMinY(sf);
+            if (h > 100.0) targetFrame = NSMakeRect(sf.origin.x, sf.origin.y, sf.size.width, h);
         }
+        SDL_SetWindowResizable(g_sdl_win, false);
+        SDL_SetWindowBordered(g_sdl_win, false);
+        [nsw setStyleMask:NSWindowStyleMaskBorderless];
+        [nsw setHasShadow:NO];
+        [nsw setOpaque:YES];
+        [nsw setBackgroundColor:[NSColor blackColor]];
+        [NSApp setPresentationOptions:pres];
+        [nsw setFrame:targetFrame display:YES];
+        SDL_SyncWindow(g_sdl_win);
     } else {
-        if (spaces_active) SDL_SetWindowFullscreen(g_sdl_win, false);
         [NSApp setPresentationOptions:NSApplicationPresentationDefault];
         [nsw setHasShadow:YES];
         SDL_SetWindowBordered(g_sdl_win, true);
@@ -199,10 +216,14 @@ static void setup_view_menu(void) {
 
     NSInteger insertAt = ([mainMenu numberOfItems] > 1) ? 1 : [mainMenu numberOfItems];
     [mainMenu insertItem:viewTop atIndex:insertAt];
+    remove_system_fullscreen_menu_items(mainMenu);
     sync_menu_states();
 }
 
 void isaac_mac_early_init(const char *prefs_dir) {
+    /* Disable macOS Spaces / Fn+F native fullscreen so only Borderless / 'f' is used. */
+    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"NSFullScreenMenuItemEverywhere"];
     if (prefs_dir && prefs_dir[0])
         snprintf(g_prefs_path, sizeof g_prefs_path, "%s/mac_prefs.ini", prefs_dir);
     prefs_load();
@@ -219,6 +240,22 @@ void isaac_mac_init(SDL_Window *win, const char *prefs_dir) {
         snprintf(g_prefs_path, sizeof g_prefs_path, "%s/mac_prefs.ini", prefs_dir);
     prefs_load();
     setup_view_menu();
+    NSWindow *nsw = get_nswin();
+    if (nsw) {
+        [nsw setCollectionBehavior:NSWindowCollectionBehaviorFullScreenNone];
+    }
+    if (!g_fn_f_monitor) {
+        g_fn_f_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                               handler:^NSEvent *(NSEvent *ev) {
+            NSEventModifierFlags mods = [ev modifierFlags];
+            if ((mods & NSEventModifierFlagFunction) &&
+                !(mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) {
+                NSString *ch = [[ev charactersIgnoringModifiers] lowercaseString];
+                if ([ch isEqualToString:@"f"]) return nil;
+            }
+            return ev;
+        }];
+    }
     SDL_SetWindowAspectRatio(g_sdl_win, 16.0f / 9.0f, 16.0f / 9.0f);
     if (g_fullscreen && !getenv("ISAAC_MAX_FRAMES")) {
         apply_fullscreen_state();
@@ -249,5 +286,9 @@ int isaac_mac_is_fullscreen(void) { return g_fullscreen; }
 int isaac_mac_fill_screen(void)   { return g_aspect_mode; }
 
 void isaac_mac_shutdown(void) {
+    if (g_fn_f_monitor) {
+        [NSEvent removeMonitor:g_fn_f_monitor];
+        g_fn_f_monitor = nil;
+    }
     [NSApp setPresentationOptions:NSApplicationPresentationDefault];
 }
