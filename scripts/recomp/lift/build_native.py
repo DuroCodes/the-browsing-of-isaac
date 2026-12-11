@@ -8,8 +8,10 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -63,6 +65,88 @@ def compile_one(cc: str, src: Path, obj: Path, flags: list[str]) -> dict:
     }
 
 
+def extract_pe_icon_png(exe_path: Path) -> bytes | None:
+    """Extract the primary 256x256 PNG RT_ICON embedded in the game's PE .rsrc."""
+    if not exe_path.exists():
+        return None
+    data = exe_path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", data, 0x3c)[0]
+    if data[pe_off:pe_off + 4] != b"PE\0\0":
+        return None
+    n_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+    sec_off = pe_off + 24 + opt_sz
+    rsrc = None
+    for i in range(n_sec):
+        s = sec_off + i * 40
+        if data[s:s + 8].rstrip(b"\0") == b".rsrc":
+            va, raw_sz, raw_ptr = struct.unpack_from("<III", data, s + 12)[0], struct.unpack_from("<I", data, s + 16)[0], struct.unpack_from("<I", data, s + 20)[0]
+            rsrc = (va, raw_sz, raw_ptr)
+            break
+    if not rsrc:
+        return None
+    rsrc_va, _, rsrc_ptr = rsrc
+
+    def walk_dir(rel_off: int):
+        n_named, n_id = struct.unpack_from("<HH", data, rsrc_ptr + rel_off + 12)
+        out = []
+        for idx in range(n_named + n_id):
+            name_or_id, off = struct.unpack_from("<II", data, rsrc_ptr + rel_off + 16 + idx * 8)
+            out.append((name_or_id, bool(off & 0x80000000), off & 0x7fffffff))
+        return out
+
+    for r_id, is_dir, off in walk_dir(0):
+        if r_id == 3 and is_dir:  # RT_ICON
+            for icon_id, is_sub, sub_off in walk_dir(off):
+                if icon_id == 3 and is_sub:
+                    for _, is_sub2, data_off in walk_dir(sub_off):
+                        if not is_sub2:
+                            rva, sz = struct.unpack_from("<II", data, rsrc_ptr + data_off)
+                            file_off = rsrc_ptr + (rva - rsrc_va)
+                            blob = data[file_off:file_off + sz]
+                            if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+                                return blob
+    return None
+
+
+def build_app_icns(res_dir: Path) -> bool:
+    """Create Contents/Resources/isaac.icns from the EXE's embedded game icon."""
+    png_bytes = extract_pe_icon_png(REPO_ROOT / "tools" / "isaac-ng.unpacked.exe")
+    if not png_bytes:
+        return False
+    if not shutil.which("sips") or not shutil.which("iconutil"):
+        return False
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        src_png = tmp / "icon_256.png"
+        src_png.write_bytes(png_bytes)
+        iconset = tmp / "isaac.iconset"
+        iconset.mkdir()
+        sizes = [
+            ("icon_16x16.png", 16),
+            ("icon_16x16@2x.png", 32),
+            ("icon_32x32.png", 32),
+            ("icon_32x32@2x.png", 64),
+            ("icon_128x128.png", 128),
+            ("icon_128x128@2x.png", 256),
+            ("icon_256x256.png", 256),
+            ("icon_256x256@2x.png", 512),
+            ("icon_512x512.png", 512),
+        ]
+        for name, px in sizes:
+            dst = iconset / name
+            if px == 256:
+                shutil.copy2(src_png, dst)
+            else:
+                subprocess.run(["sips", "-z", str(px), str(px), str(src_png), "--out", str(dst)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(res_dir / "isaac.icns")],
+                       check=True)
+    return True
+
+
 def package_app(bin_path: Path, bundle_dir: Path) -> Path:
     app = bundle_dir / "The Binding of Isaac Repentance+.app"
     contents = app / "Contents"
@@ -105,7 +189,10 @@ def package_app(bin_path: Path, bundle_dir: Path) -> Path:
     if not res_dst.exists():
         shutil.copytree(GAME_BUNDLE / "resources", res_dst)
 
-    plist = """<?xml version="1.0" encoding="UTF-8"?>
+    has_icon = build_app_icns(res)
+    icon_entry = "  <key>CFBundleIconFile</key><string>isaac</string>\n" if has_icon else ""
+
+    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -114,7 +201,7 @@ def package_app(bin_path: Path, bundle_dir: Path) -> Path:
   <key>CFBundleName</key><string>The Binding of Isaac: Repentance+</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.9.7.17</string>
-  <key>NSHighResolutionCapable</key><true/>
+{icon_entry}  <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 """
