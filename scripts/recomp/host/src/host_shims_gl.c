@@ -139,12 +139,18 @@ static int web_context_ready(void) {
     return 1;
 }
 int isaac_web_gl_ready(void) { return web_context_ready(); }
+#elif defined(ISAAC_NATIVE)
+extern int isaac_native_gl_ready(void);
+extern void isaac_native_gl_make_current(void);
+int isaac_web_gl_ready(void) { return isaac_native_gl_ready(); }
 #endif
 void imp_opengl32__wglCreateContext(CpuState *restrict cpu) {
     (void)isaac_arg(cpu, 0);
     static uint32_t n = 0;
 #ifdef ISAAC_WEB
     if (!web_context_ready()) { cpu->EAX = 0; return; }
+#elif defined(ISAAC_NATIVE)
+    if (!isaac_native_gl_ready()) { cpu->EAX = 0; return; }
 #endif
     cpu->EAX = 0x77880000u + (++n & 0x7ffffu);
 }
@@ -193,6 +199,8 @@ void imp_opengl32__wglMakeCurrent(CpuState *restrict cpu) {
     uint32_t rc = isaac_arg(cpu, 1);
 #ifdef ISAAC_WEB
     if (rc && g_web_ctx) emscripten_webgl_make_context_current(g_web_ctx);
+#elif defined(ISAAC_NATIVE)
+    if (rc) isaac_native_gl_make_current();
 #else
     (void)rc;
 #endif
@@ -265,7 +273,7 @@ void isaac_gl_census_report(void) {
 void imp_opengl32__glGetIntegerv(CpuState *restrict cpu) {
     gl_census("glGetIntegerv", isaac_arg(cpu, 0), 0, 0, 0);
     uint32_t pname = isaac_arg(cpu, 0), out = isaac_arg(cpu, 1);
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     /* Real answers for state and limits; the version/extension gates below
      * keep their headless answers so the capability refresh takes the same
      * branches as the node build. */
@@ -499,7 +507,7 @@ void isaac_room_test(CpuState *cpu, const char *line) {
     if (probe_u32(game + 0x1b83cu) == 0u) isaac_w32(game + 0x18318u, oslot);
 }
 
-#ifndef ISAAC_WEB   /* the fake, headless GL; host_gl_webgl.c is the web build's */
+#if !defined(ISAAC_WEB) && !defined(ISAAC_NATIVE)   /* the fake, headless GL; host_gl_webgl.c is the real build's */
 /* void glClear(GLbitfield mask) -- cdecl. Called once at 0x00a6b9e1 with
  * 0x4000 (GL_COLOR_BUFFER_BIT); the return value is discarded. */
 void imp_opengl32__glClear(CpuState *restrict cpu) {
@@ -956,7 +964,7 @@ void imp_opengl32__glViewport(CpuState *restrict cpu) {
     cpu->EAX = 0;
 }
 
-#endif /* !ISAAC_WEB */
+#endif /* !ISAAC_WEB && !ISAAC_NATIVE */
 
 /* ================= TEMP instrumentation (remove after 0xa6b570 root cause) = */
 void imp_kernel32__OutputDebugStringA(CpuState *restrict cpu) {

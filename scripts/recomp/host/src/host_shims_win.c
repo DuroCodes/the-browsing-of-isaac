@@ -17,14 +17,36 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#endif
 
 #define WIN_CLASS_MAX 32
 #define WIN_HWND_MAX  32
 #define WIN_ATOM_BASE 0xC000u
 #define WIN_HWND_BASE 0x00020000u
-#define DISPLAY_W 1280
-#define DISPLAY_H 720
+static uint32_t win_display_w(void) {
+#ifdef ISAAC_NATIVE
+    extern void isaac_native_display_size(uint32_t *w, uint32_t *h);
+    uint32_t w = 1280u, h = 720u;
+    isaac_native_display_size(&w, &h);
+    return w;
+#else
+    return 1280u;
+#endif
+}
+static uint32_t win_display_h(void) {
+#ifdef ISAAC_NATIVE
+    extern void isaac_native_display_size(uint32_t *w, uint32_t *h);
+    uint32_t w = 1280u, h = 720u;
+    isaac_native_display_size(&w, &h);
+    return h;
+#else
+    return 720u;
+#endif
+}
+#define DISPLAY_W win_display_w()
+#define DISPLAY_H win_display_h()
 
 static struct {
     char     name[64];
@@ -337,6 +359,9 @@ void imp_user32__SetWindowTextW(CpuState *restrict cpu) {
     char t[128];
     isaac_guest_cstr(isaac_arg(cpu, 1), t, sizeof t, "window title");
     isaac_log("[isaac][ui] SetWindowTextW: \"%s\"", t);
+#ifdef ISAAC_NATIVE
+    { extern void isaac_native_set_title(const char *title); isaac_native_set_title(t); }
+#endif
     cpu->EAX = 1;
 }
 void imp_user32__FlashWindow(CpuState *restrict cpu) {
@@ -1210,6 +1235,8 @@ void isaac_render_skipped(CpuState *restrict cpu) { (void)cpu; }
 void imp_gdi32__SwapBuffers(CpuState *restrict cpu) {
 #ifdef ISAAC_WEB
     { extern void isaac_web_present(void); isaac_web_present(); }
+#elif defined(ISAAC_NATIVE)
+    { extern void isaac_web_present(void); extern void isaac_native_swap_buffers(void); isaac_web_present(); isaac_native_swap_buffers(); }
 #endif
     (void)isaac_arg(cpu, 0);
     static double last_ms;
@@ -1386,13 +1413,32 @@ void isaac_input_mouse_button(int button, int down) {
     msgq_push(message, g_mouse_mk, ((uint32_t)g_cur_y << 16) | ((uint32_t)g_cur_x & 0xFFFFu));
     ++g_input_events;
 }
+void isaac_input_resize(uint32_t w, uint32_t h) {
+    if (!w || !h) return;
+    uint32_t hw = main_hwnd();
+    int i = hw ? win_find_hwnd(hw) : -1;
+    if (i >= 0) {
+        g_win[i].w = w;
+        g_win[i].h = h;
+    }
+    msgq_push(0x0005u /* WM_SIZE */, 0u /* SIZE_RESTORED */,
+              ((h & 0xFFFFu) << 16) | (w & 0xFFFFu));
+    ++g_input_events;
+}
 uint32_t isaac_input_queued(void) { return g_msgq_count; }
 uint32_t isaac_input_dropped(void) { return g_input_dropped; }
+#ifdef __EMSCRIPTEN__
 EM_JS(int, isaac_input_poll_js, (int frame, int32_t *out), {
     if (typeof Module.isaacInputPoll !== "function") return 0;
     return Module.isaacInputPoll(frame, out) ? 1 : 0;
 });
+#else
+static int isaac_input_poll_js(int frame, int32_t *out) { (void)frame; (void)out; return 0; }
+#endif
 static void input_poll_page(void) {
+#ifdef ISAAC_NATIVE
+    { extern void isaac_native_poll_events(void); isaac_native_poll_events(); }
+#endif
     int32_t ev[4];
     for (unsigned n = 0; n < 64; ++n) {
         if (!isaac_input_poll_js((int)g_frames_presented, ev)) break;
@@ -1462,7 +1508,13 @@ void imp_user32__PeekMessageW(CpuState *restrict cpu) {
     input_poll_page();
     if (msgq_read_into(msg, hwnd, min, max, flags)) { cpu->EAX = 1; return; }
     int cap = frame_cap();
-    if (cap > 0 && (int)g_frames_presented >= cap && !g_quit_sent && !g_msgq_count && msg &&
+#ifdef ISAAC_NATIVE
+    extern int isaac_native_quit_requested(void);
+    int want_quit = isaac_native_quit_requested() || (cap > 0 && (int)g_frames_presented >= cap);
+#else
+    int want_quit = (cap > 0 && (int)g_frames_presented >= cap);
+#endif
+    if (want_quit && !g_quit_sent && !g_msgq_count && msg &&
         isaac_is_guest_va(msg + 27u)) {
         /* MSG { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam;
          *       DWORD time; POINT pt; } -- WM_QUIT (0x12) */

@@ -56,7 +56,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#else
+#elif !defined(ISAAC_NATIVE)
 static double emscripten_get_now(void) { return 0.0; }
 #endif
 

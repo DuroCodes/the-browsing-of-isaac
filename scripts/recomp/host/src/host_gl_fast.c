@@ -33,11 +33,11 @@ int      isaac_fastpath_mode(void);
 void     isaac_fastpath_mismatch(const char *what, uint32_t a, uint32_t b);
 void     isaac_fastpath_count(uint32_t va, int kind);
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 static inline void glf_w8(uint32_t va, uint8_t v) { *(uint8_t *)isaac_g(va) = v; }
 #endif
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 #include <GLES3/gl3.h>
 /* From host_gl_clientarrays.c */
 void isaac_gl_enable_vertex_attrib_array(GLuint index);
@@ -113,7 +113,7 @@ static inline uint32_t glf_sub32(uint32_t dst, uint32_t src) {
     return bits;
 }
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 static const uint8_t k_fmt_comps[8] = { 1u, 2u, 3u, 4u, 3u, 4u, 2u, 1u };
 #endif
 static const uint8_t k_fmt_bytes[8] = { 4u, 8u, 12u, 16u, 12u, 16u, 8u, 4u };
@@ -451,7 +451,7 @@ void isaac_fast_quad_pack_verify_check(uint32_t lifted_dst) {
  * 2. Cached vertex-attribute bind/unbind (sub_00a24ca0 / sub_00a24dd0)
  * ============================================================================ */
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 #define GLF_ATTR_SLOTS 64u
 typedef struct {
     uint32_t gen, prog, attrs_va, attr_count, stride;
@@ -493,7 +493,7 @@ static const glf_attr_ent *glf_attr_resolve(uint32_t prog, uint32_t attrs_va, ui
 #endif
 
 int isaac_fast_shader_bind_attribs(uint32_t shader, uint32_t base_ptr_va, uint32_t stride) {
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (isaac_fastpath_mode() != 1 || isaac_glw_check_mode()) return 0;
     if (!glf_range_ok(shader, 0x54u)) return 0;
     const uint32_t attr_count = isaac_r32(shader + 0x10u);
@@ -519,7 +519,7 @@ int isaac_fast_shader_bind_attribs(uint32_t shader, uint32_t base_ptr_va, uint32
 }
 
 int isaac_fast_shader_unbind_attribs(uint32_t shader) {
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (isaac_fastpath_mode() != 1 || isaac_glw_check_mode()) return 0;
     if (!glf_range_ok(shader, 0x54u)) return 0;
     const uint32_t attr_count = isaac_r32(shader + 0x10u);
@@ -543,7 +543,7 @@ int isaac_fast_shader_unbind_attribs(uint32_t shader) {
  * 3. Native replacement of sub_00a67bd0 (QuadBatch::Flush)
  * ============================================================================ */
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 static const uint32_t k_blend_eq[5] = { 0x8006u, 0x800au, 0x800bu, 0x8007u, 0x8008u };
 static const uint32_t k_blend_fac[10] = {
     0x0000u, 0x0001u, 0x0300u, 0x0301u, 0x0306u,
@@ -628,7 +628,7 @@ static void glf_build_ortho(float mat[16]) {
 static uint32_t g_flush_hits, g_flush_fallbacks;
 
 int isaac_fast_quad_flush(uint32_t self, uint32_t *out_nbytes) {
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (isaac_fastpath_mode() != 1 || isaac_glw_check_mode()) return 0;
     if (!glf_range_ok(self, 0x44u)) { ++g_flush_fallbacks; return 0; }
 

@@ -1,5 +1,6 @@
 # Dependencies, caches, and local state
 /node_modules/
+/.venv/
 /.scratch/
 /.snapshots/
 /.restore-snap/

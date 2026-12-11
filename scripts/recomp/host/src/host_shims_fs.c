@@ -1105,6 +1105,14 @@ int isaac_fs_seed_adopt(const char *path, uint8_t *data, uint32_t len) {
  * GetFileSize see it); the bytes come through the lazy reader on first use.
  * `path` is kept verbatim as the loader's argument, so case and separators
  * are the driver's own, not the normalised key's. */
+int isaac_fs_seed_dir(const char *path) {
+    char key[256];
+    if (!path || !fs_key(path, key, sizeof key) || !key[0]) return 0;
+    if (!fs_ensure_dirs(key)) return 0;
+    fs_entry *e = fs_new(key, 1);
+    return e && e->is_dir;
+}
+
 int isaac_fs_seed_lazy(const char *path, uint32_t len) {
     fs_entry *e = fs_seed_entry(path);
     if (!e) return 0;

@@ -65,7 +65,9 @@ _Static_assert(sizeof(lua_Integer) == 8, "lua_Integer must be long long");
 _Static_assert(LUAL_NUMSIZES == 136, "LUAL_NUMSIZES must be 0x88 = 136");
 _Static_assert(LUAI_MAXSTACK == 1000000, "LUAI_MAXSTACK must be 1000000");
 _Static_assert(LUA_IDSIZE == 60, "LUA_IDSIZE must be 60");
+#if UINTPTR_MAX == 0xFFFFFFFFu
 _Static_assert(LUA_EXTRASPACE == 4, "LUA_EXTRASPACE must be 4 (32-bit build)");
+#endif
 /* LUA_COMPAT_5_2 changes the exported surface. Upstream's own Makefile ships
  * it ON; this DLL was built with it OFF, so following upstream's default
  * breaks the ABI. */
@@ -1179,7 +1181,7 @@ static int lb_same(lua_State *L, int a, int b) {
             uint32_t wa, wb;
             memcpy(&wa, pa + i, 4); memcpy(&wb, pb + i, 4);
             if (wa == wb) continue;
-            uint32_t ra = wa - (uint32_t)(uintptr_t)pa, rb = wb - (uint32_t)(uintptr_t)pb;
+            uint32_t ra = wa - isaac_va(pa), rb = wb - isaac_va(pb);
             if (ra != rb || ra >= n) return 0;
         }
         if (memcmp(pa + i, pb + i, n - i)) return 0;
@@ -3600,6 +3602,8 @@ extern int isaac_lua_gc_paused(lua_State *L);     /* host_lua_gcstate.c */
 #ifdef __EMSCRIPTEN__
 extern double emscripten_get_now(void);
 static double gc_now_ms(void) { return emscripten_get_now(); }
+#elif defined(ISAAC_NATIVE)
+static double gc_now_ms(void) { return isaac_native_now_ms(); }
 #else
 #include <time.h>
 static double gc_now_ms(void) { return (double)clock() * 1000.0 / CLOCKS_PER_SEC; }
@@ -3799,12 +3803,51 @@ LUA_SHIM(luaL_argerror) {
 #include <strings.h>
 #include <unistd.h>
 static const char *lua_file_any_case(const char *path, char *out, size_t cap) {
-    if (!path || access(path, F_OK) == 0) return path;
+    if (!path) return path;
+#ifdef ISAAC_NATIVE
+    /* Native builds report cwd "C:\isaac" to the guest; map that virtual root
+     * and Windows separators to the real runtime working directory. */
+    char norm[512];
+    if ((path[0] == 'C' || path[0] == 'c') && path[1] == ':' &&
+        (path[2] == '/' || path[2] == '\\') &&
+        strncasecmp(path + 3, "isaac", 5) == 0 &&
+        (path[8] == '/' || path[8] == '\\')) {
+        size_t j = 0;
+        for (const char *q = path + 9; *q && j + 1 < sizeof norm; ++q) {
+            char c = (*q == '\\') ? '/' : *q;
+            if (c == '/' && j > 0 && norm[j - 1] == '/') continue;
+            norm[j++] = c;
+        }
+        norm[j] = 0;
+        path = norm;
+    } else if (strchr(path, '\\')) {
+        size_t j = 0;
+        for (const char *q = path; *q && j + 1 < sizeof norm; ++q) {
+            char c = (*q == '\\') ? '/' : *q;
+            if (c == '/' && j > 0 && norm[j - 1] == '/') continue;
+            norm[j++] = c;
+        }
+        norm[j] = 0;
+        path = norm;
+    }
+#endif
+    if (access(path, F_OK) == 0) {
+#ifdef ISAAC_NATIVE
+        snprintf(out, cap, "%s", path);
+        return out;
+#else
+        return path;
+#endif
+    }
     size_t n = 0;
     const char *p = path;
     out[0] = 0;
     while (*p == '/') { if (n + 1 >= cap) return path; out[n++] = '/'; out[n] = 0; ++p; }
+#ifdef ISAAC_NATIVE
+    if (!n) { out[0] = '.'; out[1] = 0; n = 1; }
+#else
     if (!n) return path;                      /* a relative name: not a mod's file */
+#endif
     while (*p) {
         const char *e = strchr(p, '/');
         size_t len = e ? (size_t)(e - p) : strlen(p);

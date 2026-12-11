@@ -25,6 +25,17 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef ISAAC_NATIVE
+#include <time.h>
+static inline double isaac_native_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+#ifndef __EMSCRIPTEN__
+static inline double emscripten_get_now(void) { return isaac_native_now_ms(); }
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -164,17 +175,17 @@ __attribute__((weak)) uint32_t g_isaac_ovf[ISAAC_OVF_MAX][2];
 /* True if `va` is somewhere the guest is allowed to touch. Host code uses this
  * to reject a guest-supplied pointer before dereferencing it. */
 static inline int isaac_is_guest_va(uint32_t va) {
-    if (va < ISAAC_GUEST_LIMIT_VA) return 1;
+    if (va >= ISAAC_IMAGE_BASE && va < ISAAC_GUEST_LIMIT_VA) return 1;
     for (uint32_t i = 0; i < g_isaac_ovf_n; ++i)
         if (va - g_isaac_ovf[i][0] < g_isaac_ovf[i][1]) return 1;
     return 0;
 }
 
 /* Exclusive end VA of the contiguous guest region containing `va`
- * ([0, ISAAC_GUEST_LIMIT_VA) or one overflow segment g_isaac_ovf[i]), or 0
+ * ([ISAAC_IMAGE_BASE, ISAAC_GUEST_LIMIT_VA) or one overflow segment g_isaac_ovf[i]), or 0
  * when `va` is not guest memory. */
 static inline uint32_t isaac_guest_region_end(uint32_t va) {
-    if (va < ISAAC_GUEST_LIMIT_VA) return ISAAC_GUEST_LIMIT_VA;
+    if (va >= ISAAC_IMAGE_BASE && va < ISAAC_GUEST_LIMIT_VA) return ISAAC_GUEST_LIMIT_VA;
     for (uint32_t i = 0; i < g_isaac_ovf_n; ++i) {
         const uint32_t s = g_isaac_ovf[i][0], n = g_isaac_ovf[i][1];
         if (va - s < n) return s + n;
@@ -193,11 +204,25 @@ static inline int isaac_is_guest_range(uint32_t va, uint32_t len) {
 }
 
 /* ------------------------------------------------------- guest accessors -- */
-/* Identity addressing makes these casts, not conversions. They exist so that
- * intent is greppable and so a future non-identity mode has one place to change. */
+/* Identity addressing makes these casts, not conversions. When built with
+ * RECOMP_MEM_IDENTITY=0 (native 64-bit hosts such as macOS arm64 where the
+ * low 4 GiB is reserved by __PAGEZERO), guest VAs are offsets into the
+ * 4 GiB reservation at recomp_mem_base. */
 
+#ifndef RECOMP_MEM_IDENTITY
+#define RECOMP_MEM_IDENTITY 1
+#endif
+
+#if RECOMP_MEM_IDENTITY
 static inline void *isaac_g(uint32_t va) { return (void *)(uintptr_t)va; }
 static inline uint32_t isaac_va(const void *p) { return (uint32_t)(uintptr_t)p; }
+#else
+extern uint8_t *recomp_mem_base;
+static inline void *isaac_g(uint32_t va) { return (void *)(recomp_mem_base + (uint32_t)va); }
+static inline uint32_t isaac_va(const void *p) {
+    return p ? (uint32_t)((const uint8_t *)p - recomp_mem_base) : 0u;
+}
+#endif
 
 static inline uint32_t isaac_r32(uint32_t va) { return *(const uint32_t *)isaac_g(va); }
 static inline void isaac_w32(uint32_t va, uint32_t v) { *(uint32_t *)isaac_g(va) = v; }

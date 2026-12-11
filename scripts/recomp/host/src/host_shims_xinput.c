@@ -56,6 +56,11 @@ EM_JS(void, isaac_xinput_rumble_js, (int slot, int left, int right), {
     var f = Module.isaacPadRumble;
     if (typeof f === "function") { try { f(slot, left, right); } catch (e) { /* rumble is decoration */ } }
 });
+#elif defined(ISAAC_NATIVE)
+extern int isaac_native_xinput_state(int slot, uint8_t *out);
+extern void isaac_native_xinput_rumble(int slot, int left, int right);
+static int isaac_xinput_state_js(int slot, uint8_t *out) { return isaac_native_xinput_state(slot, out); }
+static void isaac_xinput_rumble_js(int slot, int left, int right) { isaac_native_xinput_rumble(slot, left, right); }
 #else
 static int isaac_xinput_state_js(int slot, uint8_t *out) { (void)slot; (void)out; return 0; }
 static void isaac_xinput_rumble_js(int slot, int left, int right) { (void)slot; (void)left; (void)right; }

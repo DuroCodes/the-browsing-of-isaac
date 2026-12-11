@@ -145,6 +145,8 @@ extern void isaac_guest_call(uint32_t va, CpuState *restrict cpu);
 #ifdef __EMSCRIPTEN__
 extern double emscripten_get_now(void);
 static double keep_now_ms(void) { return emscripten_get_now(); }
+#elif defined(ISAAC_NATIVE)
+static double keep_now_ms(void) { return isaac_native_now_ms(); }
 #else
 #include <time.h>
 static double keep_now_ms(void) { return (double)clock() * 1000.0 / CLOCKS_PER_SEC; }

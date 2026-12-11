@@ -16,7 +16,9 @@
 
 #include <math.h>
 #include <time.h>
+#ifdef __EMSCRIPTEN__
 #include <emscripten/threading.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,7 +177,12 @@ void imp_kernel32__GetSystemInfo(CpuState *restrict cpu) {
     isaac_w32(out + 8, 0x00010000);        /* lpMinimumApplicationAddress */
     isaac_w32(out + 12, 0x7ffeffff);       /* lpMaximumApplicationAddress */
     isaac_w32(out + 16, 1u);               /* dwActiveProcessorMask */
+#ifdef __EMSCRIPTEN__
     isaac_w32(out + 20, (uint32_t)emscripten_num_logical_cores());
+#else
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    isaac_w32(out + 20, (uint32_t)(ncpu > 0 ? ncpu : 1));
+#endif
     isaac_w32(out + 24, 586);              /* dwProcessorType */
     isaac_w32(out + 28, 0x10000);          /* dwAllocationGranularity */
     *(uint16_t *)isaac_g(out + 32) = 6;    /* wProcessorLevel (family 6) */
@@ -284,14 +291,25 @@ void imp_kernel32__GetTempPathA(CpuState *restrict cpu) {
  * a platform primitive per the port policy; zeroing honours GMEM_ZEROINIT. */
 void imp_kernel32__GlobalAlloc(CpuState *restrict cpu) {
     uint32_t flags = isaac_arg(cpu, 0), size = isaac_arg(cpu, 1);
+#if RECOMP_MEM_IDENTITY
     void *p = malloc(size ? size : 1);
     if (p && (flags & 0x40u))                /* GMEM_ZEROINIT */
         memset(p, 0, size);
     cpu->EAX = (uint32_t)(uintptr_t)p;
+#else
+    uint32_t va = isaac_guest_alloc(size ? size : 1u);
+    if (va && (flags & 0x40u))
+        memset(isaac_g(va), 0, size);
+    cpu->EAX = va;
+#endif
 }
 void imp_kernel32__GlobalFree(CpuState *restrict cpu) {
+#if RECOMP_MEM_IDENTITY
     void *p = (void *)(uintptr_t)isaac_arg(cpu, 0);
     free(p);
+#else
+    isaac_guest_free(isaac_arg(cpu, 0));
+#endif
     cpu->EAX = 0;
 }
 void imp_kernel32__GlobalLock(CpuState *restrict cpu) {
@@ -382,11 +400,15 @@ void imp_kernel32__GetEnvironmentVariableA(CpuState *restrict cpu) {
 void imp_kernel32__GetCurrentDirectoryA(CpuState *restrict cpu) {
     uint32_t nSize = isaac_arg(cpu, 0), lpBuffer = isaac_arg(cpu, 1);
     char cwd[1024];
+#ifdef ISAAC_NATIVE
+    snprintf(cwd, sizeof cwd, "C:\\isaac");
+#else
     if (!getcwd(cwd, sizeof cwd)) {
         cpu->EAX = 0;
         isaac_w32(ISAAC_TEB_VA + 0x34, 3u);         /* ERROR_PATH_NOT_FOUND */
         return;
     }
+#endif
     size_t need = strlen(cwd) + 1;
     if (need > nSize) {
         cpu->EAX = (uint32_t)need;

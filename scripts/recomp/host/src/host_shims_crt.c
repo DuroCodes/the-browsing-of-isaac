@@ -299,11 +299,16 @@ void imp_api_ms_win_crt_stdio____stdio_common_vsscanf(CpuState *restrict cpu) {
     }
     hfmt[nf] = 0;
 
-    fprintf(stderr, "[vsscanf] buf=%08x fmt=%08x argptr=%08x | \"%s\" | \"%s\" | a0=%08x a1=%08x a2=%08x\n",
-            buffer, format, argptr, hbuf, hfmt,
-            isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr) : 0xffffffffu,
-            isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr + 4) : 0xffffffffu,
-            isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr + 8) : 0xffffffffu);
+    {
+        static int verbose = -1;
+        if (verbose < 0) { const char *e = getenv("ISAAC_VERBOSE"); verbose = (e && *e && *e != '0') ? 1 : 0; }
+        if (verbose)
+            fprintf(stderr, "[vsscanf] buf=%08x fmt=%08x argptr=%08x | \"%s\" | \"%s\" | a0=%08x a1=%08x a2=%08x\n",
+                    buffer, format, argptr, hbuf, hfmt,
+                    isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr) : 0xffffffffu,
+                    isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr + 4) : 0xffffffffu,
+                    isaac_is_guest_va(argptr) ? (unsigned)*(uint32_t *)isaac_g(argptr + 8) : 0xffffffffu);
+    }
 
     /* Vararg count from the format: every assignment conversion consumes
      * one pointer-sized vararg; "%%" and '*' (suppressed assignment) consume
@@ -323,33 +328,33 @@ void imp_api_ms_win_crt_stdio____stdio_common_vsscanf(CpuState *restrict cpu) {
             ++n;
     }
 
-#define ARG(i) (*(uint32_t *)isaac_g(argptr + 4 * (i)))
+#define ARG(i) isaac_g(*(uint32_t *)isaac_g(argptr + 4 * (i)))
     /* hfmt is the guest's own format string by contract — this shim IS the
      * sscanf reimplementation, so a non-literal format is intentional. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-security"
     switch (n) {
         case 0:  cpu->EAX = sscanf(hbuf, hfmt); break;
-        case 1:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0)); break;
-        case 2:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1)); break;
-        case 3:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2)); break;
-        case 4:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2), (void *)ARG(3)); break;
-        case 5:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2), (void *)ARG(3),
-                                   (void *)ARG(4)); break;
-        case 6:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2), (void *)ARG(3),
-                                   (void *)ARG(4), (void *)ARG(5)); break;
-        case 7:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2), (void *)ARG(3),
-                                   (void *)ARG(4), (void *)ARG(5),
-                                   (void *)ARG(6)); break;
-        case 8:  cpu->EAX = sscanf(hbuf, hfmt, (void *)ARG(0), (void *)ARG(1),
-                                   (void *)ARG(2), (void *)ARG(3),
-                                   (void *)ARG(4), (void *)ARG(5),
-                                   (void *)ARG(6), (void *)ARG(7)); break;
+        case 1:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0)); break;
+        case 2:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1)); break;
+        case 3:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2)); break;
+        case 4:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2), ARG(3)); break;
+        case 5:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2), ARG(3),
+                                   ARG(4)); break;
+        case 6:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2), ARG(3),
+                                   ARG(4), ARG(5)); break;
+        case 7:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2), ARG(3),
+                                   ARG(4), ARG(5),
+                                   ARG(6)); break;
+        case 8:  cpu->EAX = sscanf(hbuf, hfmt, ARG(0), ARG(1),
+                                   ARG(2), ARG(3),
+                                   ARG(4), ARG(5),
+                                   ARG(6), ARG(7)); break;
         default:
             isaac_log("[isaac][crt] __stdio_common_vsscanf: format with %u "
                       "conversions exceeds the 8-arg dispatch "

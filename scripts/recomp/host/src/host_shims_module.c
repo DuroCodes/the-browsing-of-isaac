@@ -546,6 +546,9 @@ void isaac_threads_sleep(uint32_t ms) {
     extern int isaac_web_yield_enabled(void);
     if (g_slicing && isaac_web_yield_enabled())
         g_thr[g_slice_cur].wake_ms = emscripten_get_now() + (double)ms;
+#elif defined(ISAAC_NATIVE)
+    if (g_slicing)
+        g_thr[g_slice_cur].wake_ms = emscripten_get_now() + (double)ms;
 #else
     (void)ms;
 #endif
@@ -690,7 +693,7 @@ static void slice_job(unsigned i, CpuState *restrict cpu) {
 void isaac_threads_slice(CpuState *restrict cpu) {
     if (!slice_mode() || g_slicing || !cpu) return;
     ++g_slice_frames;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     double now = emscripten_get_now();
 #else
     double now = 0.0;                         /* wake times are only set in interactive mode */

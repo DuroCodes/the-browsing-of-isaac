@@ -414,13 +414,19 @@ static glc_loc_ptr g_loc_ptr[GLC_LOC_PTR]; /* L1 pointer-keyed cache (0-loop hit
 static uint32_t g_loc_gen = 1u;           /* bumped on every flush/reset for external attrib/sampler caches */
 uint32_t isaac_glc_loc_gen(void) { return g_loc_gen; }
 static inline uint32_t loc_ptr_slot(uint32_t prog, uint8_t kind, const char *name) {
-    uint32_t p = (uint32_t)(uintptr_t)name;
+    uint32_t p = isaac_va(name);
     uint32_t h = (prog * 2654435761u) ^ (p >> 2) ^ (p << 7) ^ ((uint32_t)kind << 9);
     return (h ^ (h >> 11)) & (GLC_LOC_PTR - 1u);
 }
 static inline uint8_t loc_is_rdata(const char *name) {
+    if (!name) return 0;
+#if RECOMP_MEM_IDENTITY
     uintptr_t u = (uintptr_t)name;
     return (uint8_t)(u >= (uintptr_t)ISAAC_RDATA_VA && u < (uintptr_t)ISAAC_DATA_VA);
+#else
+    const uint8_t *p = (const uint8_t *)name;
+    return (uint8_t)(p >= recomp_mem_base + ISAAC_RDATA_VA && p < recomp_mem_base + ISAAC_DATA_VA);
+#endif
 }
 /* Byte-wise inline equality up to and including a[len] == '\0'; never reads
  * past the first mismatching byte of b and avoids a libc memcmp call. */

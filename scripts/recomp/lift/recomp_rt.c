@@ -5,6 +5,16 @@
 #include <stdlib.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#elif defined(ISAAC_NATIVE)
+#if !defined(__has_include) || !__has_include("isaac_host.h")
+#include <time.h>
+static double emscripten_get_now(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+#endif
+static void emscripten_force_exit(int status) { exit(status); }
 #else
 /* The single-instruction oracle (scripts/recomp/oracle/wideops.py) builds
  * this file with a native compiler; the wall clock and the forced exit
@@ -16,6 +26,10 @@ static void emscripten_force_exit(int status) { exit(status); }
 #define RECOMP_NO_IC 1
 #include "recomp_state.h"
 #include "recomp_rt.h"
+
+#if !RECOMP_MEM_IDENTITY
+uint8_t *recomp_mem_base;
+#endif
 
 /* RECOMP_VA(va) writes the guest VA of the instruction currently executing.
  * Emitted by TUs built with -DRECOMP_MEM_CHECK=1 so a bad-pointer report can
@@ -160,7 +174,7 @@ uint32_t recomp_other_out(CpuState *s, uint32_t port,
 #define ISAAC_CPUID_SCRATCH_VA (ISAAC_TEB_VA + 0x4040u)
 
 static uint32_t *recomp_cpuid_record(uint32_t leaf) {
-  uint32_t *rec = (uint32_t *)(uintptr_t)ISAAC_CPUID_SCRATCH_VA;
+  uint32_t *rec = (uint32_t *)RECOMP_PTR(ISAAC_CPUID_SCRATCH_VA);
   uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
   switch (leaf) {
     case 0x00000000u:
@@ -197,7 +211,8 @@ static uint32_t *recomp_cpuid_record(uint32_t leaf) {
   uint32_t recomp_other_##NAME(CpuState *s,          \
                                                      uint32_t leaf) {      \
     (void)s;                                                              \
-    return (uint32_t)(uintptr_t)recomp_cpuid_record(leaf);                \
+    (void)recomp_cpuid_record(leaf);                                       \
+    return ISAAC_CPUID_SCRATCH_VA;                                         \
   }
 
 DEF_CPUID(cpuid)

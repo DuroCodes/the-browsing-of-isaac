@@ -98,7 +98,7 @@
 #include <wasm_simd128.h>
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(ISAAC_NATIVE)
 #include <GLES3/gl3.h>
 #ifdef ISAAC_WEB
 #include <emscripten.h>
@@ -190,7 +190,7 @@ static int quad_mode(void) {
     if (g_quad_mode < 0) { const char *e = getenv("ISAAC_GL_QUAD_IBO"); g_quad_mode = (e && *e == '0') ? 0 : 1; }
     return g_quad_mode;
 }
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 static void vao_unbind_gl_now(void);
 #endif
 /* the static buffer for `type` holds at least `quads` quads (grown by doubling, bound on return) */
@@ -198,7 +198,7 @@ static int quad_ibo_ready(uint32_t type, uint32_t quads) {
     int k = type == GL_UNSIGNED_INT ? 1 : 0;
     uint32_t limit = k ? (1u << 24) : 65536u / 4u;          /* the index type's reach (16 M quads is plenty) */
     if (quads > limit) return 0;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     /* Never mutate a cached VAO's ELEMENT_ARRAY_BUFFER binding. */
     vao_unbind_gl_now();
 #endif
@@ -293,7 +293,7 @@ typedef struct { int valid; uint32_t gen, base, mask; GLsizei stride; uint32_t r
 static gl_seg g_seg;
 static uint32_t g_skip_bind, g_skip_ptr, g_sent_ptr, g_sent_enable, g_seg_draws, g_seg_moves;
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 /* Release 31: linear-memory WebGL2 command buffer + single-upload vertex staging.
  * All frequent per-draw GL state/uniform/FBO/clear/attrib/draw calls pack into
  * a compact uint32 command stream (128 KB) and a 512 KB vertex staging buffer,
@@ -406,6 +406,7 @@ static inline int quad_batch_on(void) {
 }
 int isaac_gl_batch_active(void) { return g_cmd_n != 0u || g_vstage_used != 0u; }
 
+#ifdef __EMSCRIPTEN__
 EM_JS(void, isaac_gl_exec_batch_js, (uint32_t vbuf_id, uint32_t vring_base,
                                      const uint8_t *vstage_ptr, uint32_t vstage_used,
                                      uint32_t vbuf_rebind,
@@ -657,6 +658,67 @@ EM_JS(void, isaac_gl_exec_batch_js, (uint32_t vbuf_id, uint32_t vring_base,
         }
     }
 });
+#else
+static void isaac_gl_exec_batch_native(uint32_t vbuf_id, uint32_t vring_base,
+                                       const uint8_t *vstage_ptr, uint32_t vstage_used,
+                                       uint32_t vbuf_rebind,
+                                       const uint32_t *cmd_ptr, uint32_t cmd_words) {
+    if (vstage_used) {
+        if (vbuf_rebind) glBindBuffer(GL_ARRAY_BUFFER, (GLuint)vbuf_id);
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)vring_base, (GLsizeiptr)vstage_used, vstage_ptr);
+    }
+    if (!cmd_words) return;
+    const uint32_t *u32 = cmd_ptr;
+    const int32_t *i32 = (const int32_t *)cmd_ptr;
+    const float *f32 = (const float *)cmd_ptr;
+    uint32_t p = 0;
+    while (p < cmd_words) {
+        uint32_t op = u32[p++];
+        switch (op) {
+        case 1: { uint32_t m = u32[p++]; int32_t cnt = i32[p++]; uint32_t ty = u32[p++], off = u32[p++]; glDrawElements(m, cnt, ty, (const void *)(uintptr_t)off); break; }
+        case 2: { uint32_t tgt = u32[p++], id = u32[p++]; glBindBuffer(tgt, id); break; }
+        case 3: { uint32_t idx = u32[p++]; int32_t sz = i32[p++]; uint32_t ty = u32[p++], norm = u32[p++]; int32_t str = i32[p++]; uint32_t off = u32[p++]; glVertexAttribPointer(idx, sz, ty, norm != 0, str, (const void *)(uintptr_t)off); break; }
+        case 4: glEnableVertexAttribArray(u32[p++]); break;
+        case 5: glDisableVertexAttribArray(u32[p++]); break;
+        case 6: glActiveTexture(u32[p++]); break;
+        case 7: { uint32_t tgt = u32[p++], id = u32[p++]; glBindTexture(tgt, id); break; }
+        case 8: glUseProgram(u32[p++]); break;
+        case 9: glBlendEquation(u32[p++]); break;
+        case 10: { uint32_t sr = u32[p++], dr = u32[p++], sa = u32[p++], da = u32[p++]; glBlendFuncSeparate(sr, dr, sa, da); break; }
+        case 11: glEnable(u32[p++]); break;
+        case 12: glDisable(u32[p++]); break;
+        case 13: { int32_t x = i32[p++], y = i32[p++], w = i32[p++], h = i32[p++]; glViewport(x, y, w, h); break; }
+        case 14: { float r = f32[p++], g = f32[p++], b = f32[p++], a = f32[p++]; glClearColor(r, g, b, a); break; }
+        case 15: glClearDepthf(f32[p++]); break;
+        case 16: glClear(u32[p++]); break;
+        case 17: glCullFace(u32[p++]); break;
+        case 18: glDepthFunc(u32[p++]); break;
+        case 19: { uint32_t tgt = u32[p++], id = u32[p++]; glBindFramebuffer(tgt, id); break; }
+        case 20: { uint32_t tgt = u32[p++], id = u32[p++]; glBindRenderbuffer(tgt, id); break; }
+        case 21: { uint32_t tgt = u32[p++], att = u32[p++], tt = u32[p++], tid = u32[p++]; int32_t lvl = i32[p++]; glFramebufferTexture2D(tgt, att, tt, tid, lvl); break; }
+        case 22: { uint32_t tgt = u32[p++], att = u32[p++], rbt = u32[p++], rid = u32[p++]; glFramebufferRenderbuffer(tgt, att, rbt, rid); break; }
+        case 23: { uint32_t tgt = u32[p++], pn = u32[p++]; int32_t pv = i32[p++]; glTexParameteri(tgt, pn, pv); break; }
+        case 24: { int32_t loc = i32[p++], v0 = i32[p++]; glUniform1i(loc, v0); break; }
+        case 25: { int32_t loc = i32[p++]; float f0 = f32[p++]; glUniform1f(loc, f0); break; }
+        case 26: { int32_t loc = i32[p++]; float f0 = f32[p++], f1 = f32[p++]; glUniform2f(loc, f0, f1); break; }
+        case 27: { int32_t loc = i32[p++]; float f0 = f32[p++], f1 = f32[p++], f2 = f32[p++]; glUniform3f(loc, f0, f1, f2); break; }
+        case 28: { int32_t loc = i32[p++]; float f0 = f32[p++], f1 = f32[p++], f2 = f32[p++], f3 = f32[p++]; glUniform4f(loc, f0, f1, f2, f3); break; }
+        case 29: { int32_t loc = i32[p++]; uint32_t tr = u32[p++] != 0; glUniformMatrix4fv(loc, 1, (GLboolean)tr, &f32[p]); p += 16; break; }
+        case 30: { int32_t loc = i32[p++], v0 = i32[p++], v1 = i32[p++]; glUniform2i(loc, v0, v1); break; }
+        case 31: { int32_t loc = i32[p++], v0 = i32[p++], v1 = i32[p++], v2 = i32[p++]; glUniform3i(loc, v0, v1, v2); break; }
+        case 32: { int32_t loc = i32[p++], v0 = i32[p++], v1 = i32[p++], v2 = i32[p++], v3 = i32[p++]; glUniform4i(loc, v0, v1, v2, v3); break; }
+        case 33: { int32_t loc = i32[p++]; uint32_t v0 = u32[p++]; glUniform1ui(loc, v0); break; }
+        case 34: { int32_t loc = i32[p++]; uint32_t v0 = u32[p++], v1 = u32[p++]; glUniform2ui(loc, v0, v1); break; }
+        case 35: { int32_t loc = i32[p++]; uint32_t v0 = u32[p++], v1 = u32[p++], v2 = u32[p++]; glUniform3ui(loc, v0, v1, v2); break; }
+        case 36: { int32_t loc = i32[p++]; uint32_t v0 = u32[p++], v1 = u32[p++], v2 = u32[p++], v3 = u32[p++]; glUniform4ui(loc, v0, v1, v2, v3); break; }
+        case 37: { int32_t loc = i32[p++]; uint32_t tr = u32[p++] != 0; glUniformMatrix2fv(loc, 1, (GLboolean)tr, &f32[p]); p += 4; break; }
+        case 38: { int32_t loc = i32[p++]; uint32_t tr = u32[p++] != 0; glUniformMatrix3fv(loc, 1, (GLboolean)tr, &f32[p]); p += 9; break; }
+        case 39: glBindVertexArray(u32[p++]); break;
+        default: return;
+        }
+    }
+}
+#endif
 
 void isaac_gl_flush_batch(void) {
     if (!g_cmd_n && !g_vstage_used) return;
@@ -673,7 +735,11 @@ void isaac_gl_flush_batch(void) {
     g_vstage_used = 0u;
     g_last_draw_pos = 0xffffffffu;
     g_last_op = 0u;
+#ifdef __EMSCRIPTEN__
     isaac_gl_exec_batch_js(g_vring.buf, vbase, g_vstage, vused, rebind, g_cmd, words);
+#else
+    isaac_gl_exec_batch_native(g_vring.buf, vbase, g_vstage, vused, rebind, g_cmd, words);
+#endif
     g_gl_bound_vao = g_bound_vao;
     ++g_batch_flushes;
     g_batch_cmds_exec += words;
@@ -1001,7 +1067,7 @@ static unsigned type_size(GLenum t) {
 
 void isaac_gl_reset_state(void) {
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     vao_unbind_gl_now();
     for (unsigned s = 0u; s < GL_VAO_CACHE_SLOTS; ++s) {
         if (g_vao_cache[s].vao) glDeleteVertexArrays(1, &g_vao_cache[s].vao);
@@ -1034,7 +1100,7 @@ static void ensure_buffers(void) {
 static uint32_t ring_put(GLenum target, gl_ring *r, uint32_t initial,
                          const void *src, uint32_t bytes) {
     uint32_t need = (bytes + 15u) & ~15u;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (target == GL_ELEMENT_ARRAY_BUFFER) vao_unbind_gl_now();
 #endif
     if (target == GL_ARRAY_BUFFER) bind_array_buffer(r->buf);          /* round 107: only when it is not bound */
@@ -1051,7 +1117,7 @@ static uint32_t ring_put(GLenum target, gl_ring *r, uint32_t initial,
         ++r->orphans;
     }
     uint32_t off = r->head;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(ISAAC_NATIVE)
     if (src) glBufferSubData(target, (GLintptr)off, (GLsizeiptr)bytes, src);
 #else
     (void)src;
@@ -1278,7 +1344,7 @@ static uint32_t stage_attributes(uint32_t vertex_count, uint32_t shift_limit) {
                 uint64_t at = g_seg.base + k * unit;
                 if (at + bytes <= g_vring.cap && 4u * k + vertex_count <= shift_limit) {
                     bind_array_buffer(g_vring.buf);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(ISAAC_NATIVE)
                     glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)at, (GLsizeiptr)bytes, isaac_g(base));
 #endif
                     g_vring.head = (uint32_t)at + ((bytes + 15u) & ~15u);
@@ -1320,7 +1386,7 @@ static uint32_t stage_attributes(uint32_t vertex_count, uint32_t shift_limit) {
         if (!a->enabled || !a->configured || !a->client_ptr) continue;
         if (vertex_count) off = attribute_offset(off, a);
         uint32_t bytes = attribute_span(a, vertex_count);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(ISAAC_NATIVE)
         glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(at + off), (GLsizeiptr)bytes,
                         isaac_g(a->client_ptr));
 #endif
@@ -1331,7 +1397,7 @@ static uint32_t stage_attributes(uint32_t vertex_count, uint32_t shift_limit) {
     return 0;
 }
 
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 static void sync_enables_batched(void) {
     if (attr_mode() < 1) return;
     for (unsigned i = 0; i < ISAAC_MAX_ATTRIBS; ++i) {
@@ -1701,7 +1767,7 @@ void isaac_gl_draw_elements(GLenum mode, GLsizei count, GLenum type,
     int ok = 0, quad = 0;
     uint32_t maxi = scan_indices(indices_va, count, type, quad_mode(), &quad, &ok);
     if (!ok) return;
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (quad && try_batch_quad_draw(mode, count, type, maxi + 1u)) return;
     isaac_gl_flush_batch();
     vao_unbind_gl_now();
@@ -1747,7 +1813,7 @@ void isaac_gl_draw_elements(GLenum mode, GLsizei count, GLenum type,
 void isaac_gl_draw_arrays(GLenum mode, GLint first, GLsizei count) {
     if (count <= 0) return;
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     vao_unbind_gl_now();
 #endif
     ensure_buffers();
@@ -1763,13 +1829,13 @@ void isaac_gl_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count,
                                     GLsizei prims) {
     if (count <= 0 || prims <= 0) return;
     isaac_gl_flush_batch();
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     vao_unbind_gl_now();
 #endif
     ensure_buffers();
     sync_enables();                                  /* round 107 */
     uint32_t v0 = stage_attributes((uint32_t)first + (uint32_t)count, first >= 0 ? (1u << 30) : 0u);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(ISAAC_NATIVE)
     glDrawArraysInstanced(mode, first + (GLint)v0, count, prims);
 #else
     (void)v0;
@@ -1792,7 +1858,7 @@ void isaac_gl_report(void) {
     isaac_log("[isaac][gl] attribute state (ISAAC_GL_ATTR=%d): %u buffer binds and %u pointers skipped, %u pointers and "
               "%u enable/disable sent; %u draws on the still pointers, %u new bases",
               attr_mode(), g_skip_bind, g_skip_ptr, g_sent_ptr, g_sent_enable, g_seg_draws, g_seg_moves);
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
     if (g_batch_queued || g_batch_flushes)
         isaac_log("[isaac][gl] WebGL2 cmd-buffer batch (ISAAC_GL_BATCH=%d): %u draws batched in %u flushes "
                   "(%u cmd words, %u peephole), %u bufferSubData skipped, %u drawElements merged",

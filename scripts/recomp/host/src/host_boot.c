@@ -38,7 +38,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#endif
 
 /* Supplied by the memory-image loader (JS or the wasm data module). */
 extern int  isaac_image_is_loaded(void);
@@ -66,6 +68,7 @@ static int verify_image(void) {
      * table and cascade into 1,429 bogus downstream failures, so this is the
      * single most valuable assertion in the boot path: if it fires, the
      * runtime and the guest are sharing a blast radius. */
+#if RECOMP_MEM_IDENTITY
     static const char probe = 0;
     uint32_t host_va = isaac_va(&probe);
     if (host_va < ISAAC_HOST_BASE_VA) {
@@ -80,6 +83,7 @@ static int verify_image(void) {
         isaac_log("[isaac][boot] host static data at 0x%08x, %u MiB above the "
                   "guest limit 0x%08x", host_va,
                   (host_va - ISAAC_GUEST_LIMIT_VA) >> 20, ISAAC_GUEST_LIMIT_VA);
+#endif
 
     /* Every fixed guest-side region must actually be on the guest side. */
     struct { const char *name; uint32_t lo, hi; } gr[] = {
@@ -335,10 +339,20 @@ int isaac_boot_run_initterms(void) {
 
 int isaac_boot_call_main(int argc, char **argv) {
     CpuState cpu;
-    uint32_t argv_va = 0;   /* the game reads argc/argv but ignores them beyond
-                             * a --luadebug style scan; a null argv is safe and
-                             * the shim for __p___argv reports if it is read. */
-    (void)argv;
+    uint32_t argv_va = 0;
+    if (argc > 0 && argv) {
+        argv_va = isaac_guest_alloc((uint32_t)(argc + 1) * 4u);
+        for (int i = 0; i < argc; ++i) {
+            const char *s = argv[i] ? argv[i] : "";
+            size_t len = strlen(s) + 1u;
+            uint32_t s_va = isaac_guest_alloc((uint32_t)len);
+            memcpy(isaac_g(s_va), s, len);
+            isaac_w32(argv_va + (uint32_t)i * 4u, s_va);
+        }
+        isaac_w32(argv_va + (uint32_t)argc * 4u, 0u);
+    } else {
+        argc = 0;
+    }
     memset(&cpu, 0, sizeof cpu);
     cpu.FS_OFFSET = ISAAC_TEB_VA;
     cpu.ESP = ISAAC_STACK_TOP_VA - 0x4000;

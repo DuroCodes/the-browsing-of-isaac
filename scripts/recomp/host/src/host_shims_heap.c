@@ -39,6 +39,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !RECOMP_MEM_IDENTITY
+#include <sys/mman.h>
+#endif
 
 #define HDR_BYTES   8u          /* {size, flags} */
 #define FTR_BYTES   4u          /* size | used, the block's last dword */
@@ -194,7 +197,11 @@ static int heap_grow(uint32_t need) {
     if (on < 0) { const char *e = getenv("ISAAC_HEAP_OVERFLOW"); on = !(e && *e == '0'); }
     if (!on || g_isaac_ovf_n >= ISAAC_OVF_MAX) return 0;
     uint32_t size = isaac_heap_ovf_seg_bytes();
+#ifdef ISAAC_NATIVE
+    if (size < (64u << 20)) size = (64u << 20);
+#endif
     if (need > size) size = (need + 0xFFFFFu) & ~0xFFFFFu;
+#if RECOMP_MEM_IDENTITY
     void *m = malloc((size_t)size + ALIGN);
     if (!m && size > need) {                  /* the host cannot spare a whole segment: just this block */
         size = (need + 0xFFFFu) & ~0xFFFFu;
@@ -203,6 +210,13 @@ static int heap_grow(uint32_t need) {
     if (!m) return 0;
     const uint32_t lo = (isaac_va(m) + (ALIGN - 1u)) & ~(ALIGN - 1u);
     if (lo < ISAAC_HOST_BASE_VA || (uint64_t)lo + size > 0xFFFF0000ull) { free(m); return 0; }
+#else
+    static uint32_t g_native_ovf_cursor = 0x10000000u;
+    if ((uint64_t)g_native_ovf_cursor + size > 0xF0000000ull) return 0;
+    const uint32_t lo = g_native_ovf_cursor;
+    if (mprotect(recomp_mem_base + lo, size, PROT_READ | PROT_WRITE) != 0) return 0;
+    g_native_ovf_cursor += size;
+#endif
     g_isaac_ovf[g_isaac_ovf_n][0] = lo;
     g_isaac_ovf[g_isaac_ovf_n][1] = size;
     ++g_isaac_ovf_n;

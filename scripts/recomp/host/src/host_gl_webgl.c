@@ -29,7 +29,7 @@
  * Nothing needed enum translation. Unknown values are still passed through
  * and would surface as GL errors, which isaac_web_present() polls once per
  * frame (glGetError) and logs. */
-#ifdef ISAAC_WEB
+#if defined(ISAAC_WEB) || defined(ISAAC_NATIVE)
 #include "isaac_host.h"
 #include "shim_decls.h"
 
@@ -71,8 +71,10 @@ static inline uint32_t tex_band_bytes(void) {
     if (lr >= 2) return TEX_BAND_BYTES_ULTRA_LOW_RAM;
     return lr >= 1 ? TEX_BAND_BYTES_LOW_RAM : TEX_BAND_BYTES;
 }
+#ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -398,6 +400,7 @@ void isaac_web_get_integerv(uint32_t pname, uint32_t out) {
 }
 
 /* ---- frame presentation --------------------------------------------------- */
+#ifdef __EMSCRIPTEN__
 EM_JS(void, isaac_present_js, (const uint8_t *px, int w, int h), {
     if (typeof Module.isaacPresent === "function") Module.isaacPresent(px, w, h);
 });
@@ -422,12 +425,18 @@ EM_JS(double, isaac_device_memory_gb_js, (void), {
         return 4.0;
     return -1.0;
 });
+#else
+static double isaac_device_memory_gb_js(void) { return 16.0; }
+#endif
+#ifdef __EMSCRIPTEN__
 static uint8_t *g_present_buf;
 static uint32_t g_present_cap;
+#endif
 static double   g_prev_present_ms;
 static uint32_t g_drip_idle_streak;
 static uint32_t g_drip_cooldown;
 static void web_present_readback(void) {
+#ifdef __EMSCRIPTEN__
     if (!isaac_wants_frame_js(g_present_count)) return;   /* no PNG wanted: no readback */
     int w = 0, h = 0;
     emscripten_webgl_get_drawing_buffer_size(emscripten_webgl_get_current_context(), &w, &h);
@@ -445,6 +454,7 @@ static void web_present_readback(void) {
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g_present_buf);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
     isaac_present_js(g_present_buf, w, h);
+#endif
 }
 void isaac_web_present(void) {
     if (!isaac_web_gl_ready()) return;
@@ -1056,10 +1066,16 @@ GLFN(glProgramUniform1ivEXT) { ENTER; RET0; }
 /* Round 48: the first three of the game's own glReadPixels log the wasm stack
  * (the names come from the module's name section): the engine reads pixels
  * back in play, one call every dozen frames, each a GPU pipeline drain. */
+#ifdef __EMSCRIPTEN__
 EM_JS(void, isaac_readpixels_stack_js, (int x, int y, int w, int h), {
     var st = (new Error().stack || "").split("\n").slice(2, 12).map(function (l) { var t = l.trim(); if (t.indexOf("at ") === 0) t = t.slice(3); return t.split(" ")[0]; }).join(" < ");
     err("[isaac][gl] glReadPixels " + w + "x" + h + " at " + x + "," + y + " from: " + st);
 });
+#else
+static void isaac_readpixels_stack_js(int x, int y, int w, int h) {
+    isaac_log("[isaac][gl] glReadPixels %dx%d at %d,%d", w, h, x, y);
+}
+#endif
 static uint32_t g_rp_logged;
 /* Round 94: the game's one readback, made asynchronous. On a footstep frame
  * (Entity_Player::IsFootstepFrame 0x007b9940, every 6 ticks, from 0x007b8cb0)
@@ -1109,7 +1125,12 @@ static void rp_harvest(void) {
         GLenum st = glClientWaitSync(g_rp_fence[s], 0, 0);
         if (st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED) {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, g_rp_pbo[s]);
+#ifdef __EMSCRIPTEN__
             glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, 4, g_rp_px);
+#else
+            void *mp = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4, GL_MAP_READ_BIT);
+            if (mp) { memcpy(g_rp_px, mp, 4); glUnmapBuffer(GL_PIXEL_PACK_BUFFER); }
+#endif
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             g_rp_have = 1;
         } else if (st != GL_WAIT_FAILED && (g_present_count - g_rp_fence_present[s]) < RP_FENCE_STALE_PRESENTS) {
@@ -1390,12 +1411,35 @@ GLFN(glVertexAttribPointer) {
     RET0;
 }
 GLFN(glVertexStream2fATI)    { ENTER; RET0; }
+#ifdef ISAAC_NATIVE
+void isaac_gl_invalidate_viewport(void) {
+    gls_vp_ok = 0;
+}
+#endif
 GLFN(glViewport) {
     ENTER;
-    if (gls_vp_ok && gls_vp[0] == A(0) && gls_vp[1] == A(1) && gls_vp[2] == A(2) && gls_vp[3] == A(3)) { ++gls_skip_vp; RET0; }
-    gls_vp[0] = A(0); gls_vp[1] = A(1); gls_vp[2] = A(2); gls_vp[3] = A(3); gls_vp_ok = 1;
-    if (isaac_gl_batch_viewport(A(0), A(1), A(2), A(3))) RET0;
-    glViewport((GLint)A(0), (GLint)A(1), (GLsizei)A(2), (GLsizei)A(3));
+    int32_t vx = (int32_t)A(0), vy = (int32_t)A(1);
+    uint32_t vw = A(2), vh = A(3);
+#ifdef ISAAC_NATIVE
+    if (gls_fbo_draw == 0u) {
+        extern void isaac_native_scale_viewport(int32_t *x, int32_t *y, uint32_t *w, uint32_t *h);
+        isaac_native_scale_viewport(&vx, &vy, &vw, &vh);
+    }
+#endif
+    {
+        static int vp_dbg = -1;
+        if (vp_dbg < 0) { const char *e = getenv("ISAAC_LOG_VP"); vp_dbg = (e && *e && *e != '0') ? 1 : 0; }
+        if (vp_dbg && g_present_count >= 1 && g_present_count <= 20)
+            isaac_log("[isaac][vp] f%u fbo=%u in=(%d,%d,%u,%u) out=(%d,%d,%u,%u)",
+                      g_present_count, gls_fbo_draw, (int)A(0), (int)A(1), A(2), A(3), vx, vy, vw, vh);
+    }
+    if (gls_vp_ok && gls_vp[0] == (uint32_t)vx && gls_vp[1] == (uint32_t)vy && gls_vp[2] == vw && gls_vp[3] == vh) {
+        ++gls_skip_vp;
+        RET0;
+    }
+    gls_vp[0] = (uint32_t)vx; gls_vp[1] = (uint32_t)vy; gls_vp[2] = vw; gls_vp[3] = vh; gls_vp_ok = 1;
+    if (isaac_gl_batch_viewport((uint32_t)vx, (uint32_t)vy, vw, vh)) RET0;
+    glViewport((GLint)vx, (GLint)vy, (GLsizei)vw, (GLsizei)vh);
     RET0;
 }
 
@@ -1531,4 +1575,4 @@ void isaac_glw_draw_canonical_quads(uint32_t mode, uint32_t quads, uint32_t type
         isaac_gl_draw_elements((GLenum)mode, (GLsizei)(quads * 6u), (GLenum)type, fallback_ibo_va);
 }
 
-#endif /* ISAAC_WEB */
+#endif /* ISAAC_WEB || ISAAC_NATIVE */
