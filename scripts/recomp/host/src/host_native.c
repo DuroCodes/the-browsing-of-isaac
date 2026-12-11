@@ -53,7 +53,7 @@ extern void isaac_mac_early_init(const char *prefs_dir);
 extern void isaac_mac_init(SDL_Window *win, const char *prefs_dir);
 extern void isaac_mac_set_fullscreen(int on);
 extern void isaac_mac_toggle_fullscreen(void);
-extern void isaac_mac_toggle_cover_top_bar(void);
+extern void isaac_mac_toggle_metal_hud(void);
 extern void isaac_mac_toggle_fill_screen(void);
 extern int  isaac_mac_fill_screen(void);
 extern void isaac_mac_set_cursor_visible(int visible);
@@ -910,10 +910,14 @@ void isaac_native_poll_events(void) {
             if (ev.key.repeat) break;
             if (ev.key.mod & SDL_KMOD_GUI) {
                 if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F) {
-                    if (ev.key.mod & SDL_KMOD_SHIFT) isaac_mac_toggle_cover_top_bar();
-                    else if (ev.key.mod & SDL_KMOD_ALT) isaac_mac_toggle_fill_screen();
+                    if (ev.key.mod & SDL_KMOD_ALT) isaac_mac_toggle_fill_screen();
                     else isaac_mac_toggle_fullscreen();
                 }
+                break;
+            }
+            if (ev.key.scancode == SDL_SCANCODE_F1 &&
+                !(ev.key.mod & (SDL_KMOD_GUI | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT))) {
+                if (ev.type == SDL_EVENT_KEY_DOWN) isaac_mac_toggle_metal_hud();
                 break;
             }
             uint32_t vk = 0, hw = 0; int ext = 0;

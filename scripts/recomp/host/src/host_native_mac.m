@@ -1,5 +1,6 @@
 /* host_native_mac.m -- macOS Cocoa menu & notch/top-bar fullscreen support. */
 #import <Cocoa/Cocoa.h>
+#import <objc/message.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,6 @@ extern float isaac_native_crop_hud_offset(void);
 
 @interface IsaacViewDelegate : NSObject
 - (void)toggleFullscreen:(id)sender;
-- (void)toggleCoverTopBar:(id)sender;
 - (void)selectAspectMode:(id)sender;
 - (void)toggleMetalHud:(id)sender;
 - (void)toggleDiscordRpc:(id)sender;
@@ -23,16 +23,15 @@ extern float isaac_native_crop_hud_offset(void);
 
 static SDL_Window *g_sdl_win;
 static int g_fullscreen;
-static int g_cover_top_bar = 1; /* cover notch / top bar area by default */
 static int g_aspect_mode;       /* 0 = 16:9 fit, 1 = crop-to-fill, 2 = stretch, 3 = fill menus + stretch game */
 static int g_metal_hud = 1;     /* enable Apple Metal Performance HUD by default */
 static int g_discord_rpc = 1;   /* broadcast Discord Rich Presence over IPC */
+static int g_hud_synced;
 static int g_saved_frame_valid;
 static NSRect g_saved_frame;
 static char g_prefs_path[1024];
 
 static NSMenuItem *g_mi_fullscreen;
-static NSMenuItem *g_mi_top_bar;
 static NSMenuItem *g_mi_fit;
 static NSMenuItem *g_mi_crop;
 static NSMenuItem *g_mi_stretch;
@@ -62,8 +61,8 @@ static void prefs_save(void) {
     if (!g_prefs_path[0] || getenv("ISAAC_MAX_FRAMES")) return;
     FILE *f = fopen(g_prefs_path, "w");
     if (!f) return;
-    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\naspect_mode=%d\nmetal_hud=%d\ndiscord_rpc=%d\n",
-            g_fullscreen, g_cover_top_bar, g_aspect_mode, g_metal_hud, g_discord_rpc);
+    fprintf(f, "fullscreen=%d\naspect_mode=%d\nmetal_hud=%d\ndiscord_rpc=%d\n",
+            g_fullscreen, g_aspect_mode, g_metal_hud, g_discord_rpc);
     fclose(f);
 }
 
@@ -75,7 +74,6 @@ static void prefs_load(void) {
     while (fgets(line, sizeof line, f)) {
         int v = 0;
         if (sscanf(line, "fullscreen=%d", &v) == 1) g_fullscreen = (v != 0);
-        else if (sscanf(line, "cover_top_bar=%d", &v) == 1) g_cover_top_bar = (v != 0);
         else if (sscanf(line, "aspect_mode=%d", &v) == 1) g_aspect_mode = (v >= 0 && v <= 3) ? v : 0;
         else if (sscanf(line, "metal_hud=%d", &v) == 1) g_metal_hud = (v != 0);
         else if (sscanf(line, "discord_rpc=%d", &v) == 1) g_discord_rpc = (v != 0);
@@ -85,7 +83,6 @@ static void prefs_load(void) {
 
 static void sync_menu_states(void) {
     if (g_mi_fullscreen) [g_mi_fullscreen setState:g_fullscreen ? NSControlStateValueOn : NSControlStateValueOff];
-    if (g_mi_top_bar)    [g_mi_top_bar setState:g_cover_top_bar ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_fit)        [g_mi_fit setState:(g_aspect_mode == 0) ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_crop)       [g_mi_crop setState:(g_aspect_mode == 1) ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_stretch)    [g_mi_stretch setState:(g_aspect_mode == 2) ? NSControlStateValueOn : NSControlStateValueOff];
@@ -110,7 +107,7 @@ static void sync_cocoa_cursor(void) {
             NSPoint pt = [NSEvent mouseLocation];
             NSView *cv = [nsw contentView];
             NSRect cr = cv ? [nsw convertRectToScreen:[cv bounds]] : [nsw contentLayoutRect];
-            if (g_fullscreen && g_cover_top_bar) {
+            if (g_fullscreen) {
                 should_hide = (pt.x >= NSMinX(cr) && pt.x <= NSMaxX(cr) &&
                                pt.y >= NSMinY(cr) && pt.y <= NSMaxY(cr));
             } else {
@@ -155,17 +152,9 @@ static void apply_fullscreen_state(void) {
         }
         SDL_SetWindowAspectRatio(g_sdl_win, 0.0f, 0.0f);
         NSScreen *scr = nsw.screen ?: [NSScreen mainScreen];
-        NSRect sf = scr.frame;
-        NSRect targetFrame = sf;
-        NSApplicationPresentationOptions pres = NSApplicationPresentationAutoHideDock;
-        if (g_cover_top_bar) {
-            pres |= NSApplicationPresentationAutoHideMenuBar;
-        } else {
-            NSRect vf = scr.visibleFrame;
-            CGFloat top = NSMaxY(vf);
-            CGFloat h = top - NSMinY(sf);
-            if (h > 100.0) targetFrame = NSMakeRect(sf.origin.x, sf.origin.y, sf.size.width, h);
-        }
+        NSRect targetFrame = scr.frame;
+        NSApplicationPresentationOptions pres = NSApplicationPresentationAutoHideDock |
+                                              NSApplicationPresentationAutoHideMenuBar;
         SDL_SetWindowResizable(g_sdl_win, false);
         SDL_SetWindowBordered(g_sdl_win, false);
         [nsw setStyleMask:NSWindowStyleMaskBorderless];
@@ -197,17 +186,21 @@ static void apply_fullscreen_state(void) {
     prefs_save();
 }
 
+static int apply_metal_hud_state(void) {
+    Class cls = NSClassFromString(@"_CADeveloperHUDProperties");
+    if (!cls || ![cls respondsToSelector:@selector(instance)]) return 0;
+    id inst = ((id (*)(Class, SEL))objc_msgSend)(cls, @selector(instance));
+    if (!inst || ![inst respondsToSelector:@selector(setEnabled:)]) return 0;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, @selector(setEnabled:), g_metal_hud ? YES : NO);
+    g_hud_synced = 1;
+    return 1;
+}
+
 @implementation IsaacViewDelegate
 - (void)toggleFullscreen:(id)sender {
     (void)sender;
     g_fullscreen = !g_fullscreen;
     apply_fullscreen_state();
-}
-- (void)toggleCoverTopBar:(id)sender {
-    (void)sender;
-    g_cover_top_bar = !g_cover_top_bar;
-    if (g_fullscreen) apply_fullscreen_state();
-    else { sync_menu_states(); prefs_save(); }
 }
 - (void)selectAspectMode:(id)sender {
     NSInteger mode = [sender isKindOfClass:[NSMenuItem class]] ? [(NSMenuItem *)sender tag] : ((g_aspect_mode + 1) % 4);
@@ -221,6 +214,7 @@ static void apply_fullscreen_state(void) {
 - (void)toggleMetalHud:(id)sender {
     (void)sender;
     g_metal_hud = !g_metal_hud;
+    apply_metal_hud_state();
     sync_menu_states();
     prefs_save();
 }
@@ -258,12 +252,6 @@ static void setup_view_menu(void) {
     [g_mi_fullscreen setTarget:g_delegate];
     [viewMenu addItem:g_mi_fullscreen];
 
-    g_mi_top_bar = [[NSMenuItem alloc] initWithTitle:@"Include Top Bar / Notch in Fullscreen (Cmd+Shift+F)"
-                                              action:@selector(toggleCoverTopBar:)
-                                       keyEquivalent:@""];
-    [g_mi_top_bar setTarget:g_delegate];
-    [viewMenu addItem:g_mi_top_bar];
-
     [viewMenu addItem:[NSMenuItem separatorItem]];
 
     g_mi_fit     = add_aspect_item(viewMenu, @"Aspect Fit: 16:9 (Unstretched, Full HUD)", 0);
@@ -273,7 +261,7 @@ static void setup_view_menu(void) {
 
     [viewMenu addItem:[NSMenuItem separatorItem]];
 
-    g_mi_metal_hud = [[NSMenuItem alloc] initWithTitle:@"Metal Performance HUD (Next Launch)"
+    g_mi_metal_hud = [[NSMenuItem alloc] initWithTitle:@"Metal Performance HUD (F1)"
                                                 action:@selector(toggleMetalHud:)
                                          keyEquivalent:@""];
     [g_mi_metal_hud setTarget:g_delegate];
@@ -298,10 +286,12 @@ void isaac_mac_early_init(const char *prefs_dir) {
     if (prefs_dir && prefs_dir[0])
         snprintf(g_prefs_path, sizeof g_prefs_path, "%s/mac_prefs.ini", prefs_dir);
     prefs_load();
-    if (!getenv("MTL_HUD_ENABLED")) {
-        setenv("MTL_HUD_ENABLED", g_metal_hud ? "1" : "0", 1);
+    const char *env_hud = getenv("MTL_HUD_ENABLED");
+    if (env_hud) {
+        g_metal_hud = (atoi(env_hud) != 0);
     } else {
-        g_metal_hud = atoi(getenv("MTL_HUD_ENABLED")) != 0;
+        /* Pre-enable libMTLHud loading so F1 / View menu can toggle HUD live. */
+        setenv("MTL_HUD_ENABLED", "1", 1);
     }
 }
 
@@ -310,6 +300,7 @@ void isaac_mac_init(SDL_Window *win, const char *prefs_dir) {
     if (prefs_dir && prefs_dir[0])
         snprintf(g_prefs_path, sizeof g_prefs_path, "%s/mac_prefs.ini", prefs_dir);
     prefs_load();
+    apply_metal_hud_state();
     setup_view_menu();
     NSWindow *nsw = get_nswin();
     if (nsw) {
@@ -370,8 +361,8 @@ void isaac_mac_set_fullscreen(int on) {
 
 void isaac_mac_toggle_fullscreen(void) { isaac_mac_set_fullscreen(!g_fullscreen); }
 
-void isaac_mac_toggle_cover_top_bar(void) {
-    [g_delegate toggleCoverTopBar:nil];
+void isaac_mac_toggle_metal_hud(void) {
+    [g_delegate toggleMetalHud:nil];
 }
 
 void isaac_mac_toggle_fill_screen(void) {
@@ -386,6 +377,7 @@ int isaac_mac_fill_screen(void) {
 
 void isaac_mac_poll(void) {
     static int last_eff = -1;
+    if (!g_hud_synced) apply_metal_hud_state();
     isaac_discord_poll(g_discord_rpc);
     int in_game = isaac_win_is_in_game();
     int eff = (g_aspect_mode == 3) ? (in_game ? 2 : 1) : g_aspect_mode;
