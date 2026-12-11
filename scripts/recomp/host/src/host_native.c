@@ -49,6 +49,7 @@ extern void isaac_input_mouse_button(int button, int down);
 extern void isaac_time_set_mode(int mode);
 
 /* Helpers from host_native_mac.m */
+extern void isaac_mac_early_init(const char *prefs_dir);
 extern void isaac_mac_init(SDL_Window *win, const char *prefs_dir);
 extern void isaac_mac_set_fullscreen(int on);
 extern void isaac_mac_toggle_fullscreen(void);
@@ -985,6 +986,7 @@ void isaac_native_xinput_rumble(int slot, int left, int right) {
 
 int main(int argc, char **argv) {
     resolve_dirs();
+    isaac_mac_early_init(g_app_support_dir);
     if (!native_mem_init()) return 1;
     native_fs_init();
     isaac_time_set_mode(1); /* wall clock */

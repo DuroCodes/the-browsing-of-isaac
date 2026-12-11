@@ -11,12 +11,14 @@ extern void isaac_gl_invalidate_viewport(void);
 - (void)toggleFullscreen:(id)sender;
 - (void)toggleCoverTopBar:(id)sender;
 - (void)toggleFillScreen:(id)sender;
+- (void)toggleMetalHud:(id)sender;
 @end
 
 static SDL_Window *g_sdl_win;
 static int g_fullscreen;
 static int g_cover_top_bar = 1; /* cover notch / top bar area by default */
 static int g_fill_screen;       /* 0 = 16:9 aspect-fit, 1 = stretch to screen */
+static int g_metal_hud = 1;     /* enable Apple Metal Performance HUD by default */
 static int g_saved_frame_valid;
 static NSRect g_saved_frame;
 static char g_prefs_path[1024];
@@ -24,14 +26,15 @@ static char g_prefs_path[1024];
 static NSMenuItem *g_mi_fullscreen;
 static NSMenuItem *g_mi_top_bar;
 static NSMenuItem *g_mi_fill;
+static NSMenuItem *g_mi_metal_hud;
 static IsaacViewDelegate *g_delegate;
 
 static void prefs_save(void) {
     if (!g_prefs_path[0]) return;
     FILE *f = fopen(g_prefs_path, "w");
     if (!f) return;
-    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\nfill_screen=%d\n",
-            g_fullscreen, g_cover_top_bar, g_fill_screen);
+    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\nfill_screen=%d\nmetal_hud=%d\n",
+            g_fullscreen, g_cover_top_bar, g_fill_screen, g_metal_hud);
     fclose(f);
 }
 
@@ -45,6 +48,7 @@ static void prefs_load(void) {
         if (sscanf(line, "fullscreen=%d", &v) == 1) g_fullscreen = (v != 0);
         else if (sscanf(line, "cover_top_bar=%d", &v) == 1) g_cover_top_bar = (v != 0);
         else if (sscanf(line, "fill_screen=%d", &v) == 1) g_fill_screen = (v != 0);
+        else if (sscanf(line, "metal_hud=%d", &v) == 1) g_metal_hud = (v != 0);
     }
     fclose(f);
 }
@@ -53,6 +57,7 @@ static void sync_menu_states(void) {
     if (g_mi_fullscreen) [g_mi_fullscreen setState:g_fullscreen ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_top_bar)    [g_mi_top_bar setState:g_cover_top_bar ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_fill)       [g_mi_fill setState:g_fill_screen ? NSControlStateValueOn : NSControlStateValueOff];
+    if (g_mi_metal_hud)  [g_mi_metal_hud setState:g_metal_hud ? NSControlStateValueOn : NSControlStateValueOff];
 }
 
 static NSWindow *get_nswin(void) {
@@ -126,6 +131,12 @@ static void apply_fullscreen_state(void) {
     sync_menu_states();
     prefs_save();
 }
+- (void)toggleMetalHud:(id)sender {
+    (void)sender;
+    g_metal_hud = !g_metal_hud;
+    sync_menu_states();
+    prefs_save();
+}
 @end
 
 static void setup_view_menu(void) {
@@ -155,9 +166,28 @@ static void setup_view_menu(void) {
     [g_mi_fill setTarget:g_delegate];
     [viewMenu addItem:g_mi_fill];
 
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+
+    g_mi_metal_hud = [[NSMenuItem alloc] initWithTitle:@"Metal Performance HUD (Next Launch)"
+                                                action:@selector(toggleMetalHud:)
+                                         keyEquivalent:@""];
+    [g_mi_metal_hud setTarget:g_delegate];
+    [viewMenu addItem:g_mi_metal_hud];
+
     NSInteger insertAt = ([mainMenu numberOfItems] > 1) ? 1 : [mainMenu numberOfItems];
     [mainMenu insertItem:viewTop atIndex:insertAt];
     sync_menu_states();
+}
+
+void isaac_mac_early_init(const char *prefs_dir) {
+    if (prefs_dir && prefs_dir[0])
+        snprintf(g_prefs_path, sizeof g_prefs_path, "%s/mac_prefs.ini", prefs_dir);
+    prefs_load();
+    if (!getenv("MTL_HUD_ENABLED")) {
+        setenv("MTL_HUD_ENABLED", g_metal_hud ? "1" : "0", 1);
+    } else {
+        g_metal_hud = atoi(getenv("MTL_HUD_ENABLED")) != 0;
+    }
 }
 
 void isaac_mac_init(SDL_Window *win, const char *prefs_dir) {
