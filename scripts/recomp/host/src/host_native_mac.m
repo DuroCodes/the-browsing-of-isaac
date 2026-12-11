@@ -6,12 +6,16 @@
 #include <string.h>
 
 extern void isaac_gl_invalidate_viewport(void);
+extern void isaac_discord_init(void);
+extern void isaac_discord_poll(int enabled);
+extern void isaac_discord_shutdown(void);
 
 @interface IsaacViewDelegate : NSObject
 - (void)toggleFullscreen:(id)sender;
 - (void)toggleCoverTopBar:(id)sender;
 - (void)selectAspectMode:(id)sender;
 - (void)toggleMetalHud:(id)sender;
+- (void)toggleDiscordRpc:(id)sender;
 @end
 
 static SDL_Window *g_sdl_win;
@@ -19,6 +23,7 @@ static int g_fullscreen;
 static int g_cover_top_bar = 1; /* cover notch / top bar area by default */
 static int g_aspect_mode;       /* 0 = 16:9 fit, 1 = unstretched crop-to-fill, 2 = stretch */
 static int g_metal_hud = 1;     /* enable Apple Metal Performance HUD by default */
+static int g_discord_rpc = 1;   /* broadcast Discord Rich Presence over IPC */
 static int g_saved_frame_valid;
 static NSRect g_saved_frame;
 static char g_prefs_path[1024];
@@ -29,6 +34,7 @@ static NSMenuItem *g_mi_fit;
 static NSMenuItem *g_mi_crop;
 static NSMenuItem *g_mi_stretch;
 static NSMenuItem *g_mi_metal_hud;
+static NSMenuItem *g_mi_discord;
 static IsaacViewDelegate *g_delegate;
 static id g_fn_f_monitor;
 
@@ -45,11 +51,11 @@ static void remove_system_fullscreen_menu_items(NSMenu *menu) {
 }
 
 static void prefs_save(void) {
-    if (!g_prefs_path[0]) return;
+    if (!g_prefs_path[0] || getenv("ISAAC_MAX_FRAMES")) return;
     FILE *f = fopen(g_prefs_path, "w");
     if (!f) return;
-    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\naspect_mode=%d\nmetal_hud=%d\n",
-            g_fullscreen, g_cover_top_bar, g_aspect_mode, g_metal_hud);
+    fprintf(f, "fullscreen=%d\ncover_top_bar=%d\naspect_mode=%d\nmetal_hud=%d\ndiscord_rpc=%d\n",
+            g_fullscreen, g_cover_top_bar, g_aspect_mode, g_metal_hud, g_discord_rpc);
     fclose(f);
 }
 
@@ -64,6 +70,7 @@ static void prefs_load(void) {
         else if (sscanf(line, "cover_top_bar=%d", &v) == 1) g_cover_top_bar = (v != 0);
         else if (sscanf(line, "aspect_mode=%d", &v) == 1) g_aspect_mode = (v >= 0 && v <= 2) ? v : 0;
         else if (sscanf(line, "metal_hud=%d", &v) == 1) g_metal_hud = (v != 0);
+        else if (sscanf(line, "discord_rpc=%d", &v) == 1) g_discord_rpc = (v != 0);
     }
     fclose(f);
 }
@@ -75,6 +82,7 @@ static void sync_menu_states(void) {
     if (g_mi_crop)       [g_mi_crop setState:(g_aspect_mode == 1) ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_stretch)    [g_mi_stretch setState:(g_aspect_mode == 2) ? NSControlStateValueOn : NSControlStateValueOff];
     if (g_mi_metal_hud)  [g_mi_metal_hud setState:g_metal_hud ? NSControlStateValueOn : NSControlStateValueOff];
+    if (g_mi_discord)    [g_mi_discord setState:g_discord_rpc ? NSControlStateValueOn : NSControlStateValueOff];
 }
 
 static NSWindow *get_nswin(void) {
@@ -134,7 +142,8 @@ static void apply_fullscreen_state(void) {
             SDL_SetWindowSize(g_sdl_win, 960, 540);
             SDL_SetWindowPosition(g_sdl_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
-        SDL_SetWindowAspectRatio(g_sdl_win, 16.0f / 9.0f, 16.0f / 9.0f);
+        isaac_discord_init();
+    SDL_SetWindowAspectRatio(g_sdl_win, 16.0f / 9.0f, 16.0f / 9.0f);
         SDL_SyncWindow(g_sdl_win);
     }
     isaac_gl_invalidate_viewport();
@@ -164,6 +173,13 @@ static void apply_fullscreen_state(void) {
 - (void)toggleMetalHud:(id)sender {
     (void)sender;
     g_metal_hud = !g_metal_hud;
+    sync_menu_states();
+    prefs_save();
+}
+- (void)toggleDiscordRpc:(id)sender {
+    (void)sender;
+    g_discord_rpc = !g_discord_rpc;
+    isaac_discord_poll(g_discord_rpc);
     sync_menu_states();
     prefs_save();
 }
@@ -214,6 +230,12 @@ static void setup_view_menu(void) {
     [g_mi_metal_hud setTarget:g_delegate];
     [viewMenu addItem:g_mi_metal_hud];
 
+    g_mi_discord = [[NSMenuItem alloc] initWithTitle:@"Discord Rich Presence"
+                                              action:@selector(toggleDiscordRpc:)
+                                       keyEquivalent:@""];
+    [g_mi_discord setTarget:g_delegate];
+    [viewMenu addItem:g_mi_discord];
+
     NSInteger insertAt = ([mainMenu numberOfItems] > 1) ? 1 : [mainMenu numberOfItems];
     [mainMenu insertItem:viewTop atIndex:insertAt];
     remove_system_fullscreen_menu_items(mainMenu);
@@ -256,6 +278,7 @@ void isaac_mac_init(SDL_Window *win, const char *prefs_dir) {
             return ev;
         }];
     }
+    isaac_discord_init();
     SDL_SetWindowAspectRatio(g_sdl_win, 16.0f / 9.0f, 16.0f / 9.0f);
     if (g_fullscreen && !getenv("ISAAC_MAX_FRAMES")) {
         apply_fullscreen_state();
@@ -285,7 +308,12 @@ void isaac_mac_toggle_fill_screen(void) {
 int isaac_mac_is_fullscreen(void) { return g_fullscreen; }
 int isaac_mac_fill_screen(void)   { return g_aspect_mode; }
 
+void isaac_mac_poll(void) {
+    isaac_discord_poll(g_discord_rpc);
+}
+
 void isaac_mac_shutdown(void) {
+    isaac_discord_shutdown();
     if (g_fn_f_monitor) {
         [NSEvent removeMonitor:g_fn_f_monitor];
         g_fn_f_monitor = nil;

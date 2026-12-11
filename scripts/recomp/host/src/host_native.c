@@ -56,6 +56,7 @@ extern void isaac_mac_toggle_fullscreen(void);
 extern void isaac_mac_toggle_cover_top_bar(void);
 extern void isaac_mac_toggle_fill_screen(void);
 extern int  isaac_mac_fill_screen(void);
+extern void isaac_mac_poll(void);
 extern void isaac_mac_shutdown(void);
 
 typedef int (*isaac_fs_lazy_reader)(const char *src, uint8_t *dst, uint32_t len);
@@ -900,12 +901,15 @@ void isaac_native_poll_events(void) {
             sync_drawable_size();
             break;
         case SDL_EVENT_MOUSE_MOTION: {
+            extern void isaac_win_client_size(uint32_t *w, uint32_t *h);
             int lw = 0, lh = 0;
             SDL_GetWindowSize(g_sdl_win, &lw, &lh);
             int32_t mx = (int32_t)ev.motion.x, my = (int32_t)ev.motion.y;
             if (lw > 0 && lh > 0) {
                 int32_t vx = 0, vy = 0; uint32_t vw = 960u, vh = 540u;
                 isaac_native_scale_viewport(&vx, &vy, &vw, &vh);
+                uint32_t cw = 960u, ch = 540u;
+                isaac_win_client_size(&cw, &ch);
                 if (g_last_surf_w > 0 && g_last_surf_h > 0 && vw > 0 && vh > 0) {
                     double sx = (double)lw / (double)g_last_surf_w;
                     double sy = (double)lh / (double)g_last_surf_h;
@@ -913,8 +917,8 @@ void isaac_native_poll_events(void) {
                     double lw_vp = (double)vw * sx;
                     double ly_top = (double)(g_last_surf_h - (vy + (int32_t)vh)) * sy;
                     double lh_vp = (double)vh * sy;
-                    mx = (int32_t)(((double)ev.motion.x - lx) * 960.0 / lw_vp);
-                    my = (int32_t)(((double)ev.motion.y - ly_top) * 540.0 / lh_vp);
+                    mx = (int32_t)(((double)ev.motion.x - lx) * (double)cw / lw_vp);
+                    my = (int32_t)(((double)ev.motion.y - ly_top) * (double)ch / lh_vp);
                 }
             }
             isaac_input_mouse_move(mx, my);
@@ -935,6 +939,7 @@ void isaac_native_poll_events(void) {
             break;
         }
     }
+    isaac_mac_poll();
 }
 
 int isaac_native_xinput_state(int slot, uint8_t *out) {

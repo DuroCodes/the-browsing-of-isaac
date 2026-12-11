@@ -1385,6 +1385,18 @@ static uint32_t main_hwnd(void) {
         if (best < 0 || (uint64_t)g_win[i].w * g_win[i].h > (uint64_t)g_win[best].w * g_win[best].h) best = i;
     return best >= 0 ? g_win[best].hwnd : 0u;
 }
+void isaac_win_client_size(uint32_t *w, uint32_t *h) {
+    uint32_t hw = main_hwnd();
+    int i = hw ? win_find_hwnd(hw) : -1;
+    uint32_t cw = (i >= 0 && g_win[i].w) ? g_win[i].w : 960u;
+    uint32_t ch = (i >= 0 && g_win[i].h) ? g_win[i].h : 540u;
+    if (i >= 0 && (g_win[i].style & 0x00CF0000u) && cw > 16u && ch > 38u) {
+        cw -= 16u;
+        ch -= 38u;
+    }
+    if (w) *w = cw;
+    if (h) *h = ch;
+}
 static void msgq_push(uint32_t message, uint32_t wParam, uint32_t lParam) {
     if (g_msgq_count >= MSGQ_MAX) { ++g_input_dropped; return; }
     win_msg *m = &g_msgq[(g_msgq_head + g_msgq_count) % MSGQ_MAX];
