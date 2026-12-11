@@ -428,6 +428,15 @@ void isaac_native_set_fullscreen(int on) {
     if (g_sdl_win) isaac_mac_set_fullscreen(on);
 }
 
+static int g_cursor_visible = 1;
+
+void isaac_native_set_cursor_visible(int visible) {
+    g_cursor_visible = visible ? 1 : 0;
+    if (!g_sdl_inited) return;
+    if (g_cursor_visible) SDL_ShowCursor();
+    else SDL_HideCursor();
+}
+
 void isaac_native_scale_viewport(int32_t *x, int32_t *y, uint32_t *w, uint32_t *h) {
     if (g_last_surf_w <= 0 || g_last_surf_h <= 0 || !*w || !*h) return;
     if (*x == 0 && *y == 0) {
@@ -464,6 +473,7 @@ static int ensure_sdl_init(void) {
         return 0;
     }
     g_sdl_inited = 1;
+    if (!g_cursor_visible) SDL_HideCursor();
     return 1;
 }
 

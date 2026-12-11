@@ -285,9 +285,14 @@ void imp_user32__SetCapture(CpuState *restrict cpu) {
 void imp_user32__ReleaseCapture(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
+static uint32_t main_hwnd(void);
+void isaac_win_client_size(uint32_t *w, uint32_t *h);
 void imp_user32__WindowFromPoint(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1);
-    cpu->EAX = 0;
+    int32_t x = (int32_t)isaac_arg(cpu, 0);
+    int32_t y = (int32_t)isaac_arg(cpu, 1);
+    uint32_t cw = 0, ch = 0;
+    isaac_win_client_size(&cw, &ch);
+    cpu->EAX = (x >= 0 && y >= 0 && (uint32_t)x < cw && (uint32_t)y < ch) ? main_hwnd() : 0u;
 }
 void imp_user32__DefWindowProcW(CpuState *restrict cpu) {
     (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1);
@@ -623,8 +628,14 @@ void imp_user32__ClipCursor(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 void imp_user32__SetCursor(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0);
-    cpu->EAX = 0;                       /* previous cursor: none */
+    uint32_t hcur = isaac_arg(cpu, 0);
+#ifdef ISAAC_NATIVE
+    extern void isaac_native_set_cursor_visible(int visible);
+    isaac_native_set_cursor_visible(hcur != 0u);
+#endif
+    if (getenv("ISAAC_LOG_VP"))
+        isaac_log("[isaac][ui] SetCursor hcur=0x%08x", hcur);
+    cpu->EAX = hcur ? 0u : 0x10001u;    /* previous cursor */
 }
 void imp_user32__GetKeyState(CpuState *restrict cpu) {
     uint32_t vk = isaac_arg(cpu, 0) & 0xFFu;
@@ -1936,7 +1947,13 @@ void imp_user32__OffsetRect(CpuState *restrict cpu) {
     cpu->EAX = 1;
 }
 void imp_user32__PtInRect(CpuState *restrict cpu) {
-    (void)isaac_arg(cpu, 0); (void)isaac_arg(cpu, 1);
-    (void)isaac_arg(cpu, 2);
-    cpu->EAX = 0;
+    uint32_t r = isaac_arg(cpu, 0);
+    int32_t x = (int32_t)isaac_arg(cpu, 1);
+    int32_t y = (int32_t)isaac_arg(cpu, 2);
+    if (!isaac_is_guest_va(r) || !isaac_is_guest_va(r + 12u)) { cpu->EAX = 0; return; }
+    int32_t left   = (int32_t)isaac_r32(r + 0);
+    int32_t top    = (int32_t)isaac_r32(r + 4);
+    int32_t right  = (int32_t)isaac_r32(r + 8);
+    int32_t bottom = (int32_t)isaac_r32(r + 12);
+    cpu->EAX = (x >= left && x < right && y >= top && y < bottom) ? 1u : 0u;
 }
