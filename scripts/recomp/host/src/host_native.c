@@ -248,6 +248,8 @@ static int native_persist(const char *key, const char *src, const uint8_t *data,
     char realp[PATH_MAX];
     const char *which = (src && *src) ? src : key;
     if (!map_guest_path(which, realp, sizeof realp)) return 0;
+    struct stat lst;
+    if (lstat(realp, &lst) == 0 && S_ISLNK(lst.st_mode)) unlink(realp);
     char dir[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", realp);
     char *sl = strrchr(dir, '/');
@@ -306,7 +308,20 @@ static void native_fs_init(void) {
 
     snprintf(target, sizeof target, "%s/savedatapath.txt", g_res_dir);
     snprintf(linkp, sizeof linkp, "%s/savedatapath.txt", g_app_support_dir);
-    ensure_symlink(target, linkp);
+    {
+        struct stat st;
+        if (lstat(linkp, &st) == 0 && S_ISLNK(st.st_mode)) unlink(linkp);
+        if (lstat(linkp, &st) != 0) {
+            FILE *srcf = fopen(target, "rb"), *dstf = srcf ? fopen(linkp, "wb") : NULL;
+            if (srcf && dstf) {
+                char buf[4096];
+                size_t nr;
+                while ((nr = fread(buf, 1, sizeof buf, srcf)) > 0) fwrite(buf, 1, nr, dstf);
+            }
+            if (dstf) fclose(dstf);
+            if (srcf) fclose(srcf);
+        }
+    }
 
     snprintf(linkp, sizeof linkp, "%s/mods", g_app_support_dir);
     ensure_symlink(g_mods_dir, linkp);

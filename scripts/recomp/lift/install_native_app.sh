@@ -27,14 +27,16 @@ fi
 echo "moving: $SRC_APP -> $DEST_APP"
 mv "$SRC_APP" "$DEST_APP"
 
-# Keep Application Support symlinks pointing at the moved .app bundle
+# Keep Application Support resources symlink pointing at the moved .app bundle
+# (never symlink writable files like savedatapath.txt into Contents/Resources).
 APP_SUPPORT="$HOME/Library/Application Support/The Binding of Isaac Repentance+"
 if [[ -d "$APP_SUPPORT" ]]; then
     ln -sfn "$DEST_APP/Contents/Resources/resources" "$APP_SUPPORT/resources"
-    if [[ -f "$DEST_APP/Contents/Resources/savedatapath.txt" ]]; then
-        ln -sfn "$DEST_APP/Contents/Resources/savedatapath.txt" "$APP_SUPPORT/savedatapath.txt"
+    if [[ -L "$APP_SUPPORT/savedatapath.txt" ]]; then
+        rm -f "$APP_SUPPORT/savedatapath.txt"
     fi
 fi
 
+codesign --force --deep --sign - "$DEST_APP"
 codesign --verify --deep --strict "$DEST_APP"
 echo "installed: $DEST_APP"
