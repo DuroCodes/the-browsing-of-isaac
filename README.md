@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Native macOS Fork Notice:** The native Apple Silicon (`arm64`) macOS port in this fork (`macos-native` branch) is heavily vibe-coded / vibe-slopped for personal use. It is provided as-is — **no support, PRs, or issues will be accepted or maintained here.**
+
 <div align="center">
 
 <img src="docs/media/banner.webp" alt="The Browsing of Isaac" width="100%">
